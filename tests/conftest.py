@@ -11,6 +11,7 @@ import trio
 from namerite import (
     cache,
     dnssec,
+    forward,
     maintenance,
     probes,
     proofs,
@@ -25,6 +26,7 @@ from tests.support import PORT_OVERRIDES
 MUTABLE_MAPS = (
     STATE.answers,
     STATE.delegations,
+    forward.CONFIG,
     STATE.doq_connections,
     STATE.doq_managers,
     STATE.endpoints,
@@ -47,6 +49,7 @@ LOGGERS = (
 MODULES = (
     cache,
     dnssec,
+    forward,
     maintenance,
     probes,
     proofs,
@@ -107,9 +110,9 @@ def isolate_runtime(monkeypatch, tmp_path):
             kwargs["port"] = PORT_OVERRIDES.get(kwargs["port"], kwargs["port"])
         return await original_quic(*args, **kwargs)
 
-    def manager_connect(manager, address, port=853, **kwargs):
+    def manager_connect(manager, address, port=853, *args, **kwargs):
         return original_manager_connect(
-            manager, address, PORT_OVERRIDES.get(port, port), **kwargs
+            manager, address, PORT_OVERRIDES.get(port, port), *args, **kwargs
         )
 
     monkeypatch.setattr(trio, "open_tcp_stream", open_tcp_stream)

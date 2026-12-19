@@ -15,7 +15,7 @@ import dns.rdatatype
 import msgspec
 import trio
 
-from . import access, transport
+from . import access, forward, transport
 from . import dnssec as validation
 from .cache import (
     MAX_ALIASES,
@@ -685,6 +685,34 @@ async def _resolve(
             current = QueryKey(cached.next_name, key.rdtype, key.rdclass)
             continue
 
+        if forward.CONFIG.get("upstreams"):
+            try:
+                result = await forward.query(current, context)
+            except EXPECTED_ERRORS as exc:
+                logger.debug(
+                    "recursive upstream %s failed for %s %s: %s",
+                    ", ".join(
+                        upstream.host for upstream in forward.CONFIG["upstreams"]
+                    ),
+                    current.name,
+                    current.type_name,
+                    exc or type(exc).__name__,
+                )
+            else:
+                collected.extend(result.answers)
+                if result.next_name is None:
+                    return ResolutionResult(
+                        key,
+                        result.rcode,
+                        tuple(collected),
+                        result.authority,
+                        stale=result.stale,
+                        raw=result.raw,
+                        trace=result.trace,
+                    )
+                current = QueryKey(result.next_name, key.rdtype, key.rdclass)
+                continue
+
         result = await _iterate(current, context)
         collected.extend(result.answers)
         if result.next_name is None:
@@ -717,7 +745,7 @@ async def _complete_flight(
 ) -> None:
     try:
         flight.result = await _resolve(key, context, force_refresh=force_refresh)
-        flight.result.trace = tuple(context.trace)
+        flight.result.trace = flight.result.trace or tuple(context.trace)
     except (*EXPECTED_ERRORS, ExceptionGroup) as exc:
         if isinstance(exc, ExceptionGroup) and not expected_error_group(exc):
             raise

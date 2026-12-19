@@ -56,7 +56,7 @@ def _chain(
 ) -> str:
     steps = []
     for step in result.trace if result is not None else trace:
-        protocol = {"dot": "DoT", "doq": "DoQ"}.get(step.protocol)
+        protocol = {"dot": "DoT", "doq": "DoQ", "doh": "DoH"}.get(step.protocol)
         server = step.nsname.to_text() if step.nsname else step.address
         steps.append(f"{protocol} {server}" if protocol else server)
     chain = " ⟫ ".join(steps) or "-"

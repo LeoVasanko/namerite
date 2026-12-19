@@ -266,17 +266,35 @@ class _DoqConnection(dns.quic.TrioQuicConnection):
 
 
 class _DoqManager(dns.quic.TrioQuicManager):
-    def __init__(self, nursery: trio.Nursery) -> None:
-        super().__init__(nursery, verify_mode=False, server_name=None)
+    def __init__(self, nursery: trio.Nursery, server_name: str | None = None) -> None:
+        super().__init__(nursery, verify_mode=False, server_name=server_name)
         self._connection_factory = _DoqConnection
 
 
-def _doq_connection(address: str) -> dns.quic.TrioQuicConnection:
-    if address not in STATE.doq_managers:
-        manager = _DoqManager(STATE.runtime.nursery)
-        connection = manager.connect(address, 853)
-        STATE.doq_managers[address] = DoqSession(manager, connection)
-    return STATE.doq_managers[address].connection
+def _doq_key(address: str, port: int) -> str:
+    return f"{address}:{port}"
+
+
+def _doq_connection(
+    address: str,
+    port: int = 853,
+    server_name: str | None = None,
+) -> dns.quic.TrioQuicConnection:
+    key = _doq_key(address, port)
+    if key not in STATE.doq_managers:
+        manager = _DoqManager(STATE.runtime.nursery, server_name)
+        connection = manager.connect(address, port)
+        STATE.doq_managers[key] = DoqSession(manager, connection)
+    return STATE.doq_managers[key].connection
+
+
+def retained_doq_connection(
+    address: str,
+    port: int = 853,
+    server_name: str | None = None,
+) -> dns.quic.TrioQuicConnection:
+    """Return a retained DoQ connection for an upstream endpoint."""
+    return _doq_connection(address, port, server_name)
 
 
 async def close_encrypted_sessions() -> None:
@@ -312,8 +330,9 @@ async def _doq_exchange(
             raise InvalidResponseError(msg)
         _record_response(address, "doq", time.monotonic() - started, response.rcode())
     except EXPECTED_ERRORS as exc:
-        if address in STATE.doq_managers:
-            session = STATE.doq_managers.pop(address)
+        key = _doq_key(address, 853)
+        if key in STATE.doq_managers:
+            session = STATE.doq_managers.pop(key)
             await session.connection.close()
         _record_failure(
             address,

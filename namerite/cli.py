@@ -12,7 +12,7 @@ import dns.rdataclass
 import dns.rdatatype
 import trio
 
-from . import __version__, access, resolver, server, transport
+from . import __version__, access, forward, resolver, server, transport
 from .model import ResolutionError
 from .state import STATE
 from .wire import DNSSEC, EDNS_PAYLOAD, build_response
@@ -21,9 +21,26 @@ from .wire import DNSSEC, EDNS_PAYLOAD, build_response
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="namerite")
     parser.add_argument("--version", action="version", version=__version__)
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument(
+        "-r",
+        "--resolver",
+        metavar="UPSTREAM",
+        action="append",
+        default=argparse.SUPPRESS,
+        help="recursive upstream (DNS, DoT, DoQ, HTTP, or HTTPS)",
+    )
+    commands = parser.add_subparsers(dest="command")
+    parser.set_defaults(command="serve")
 
     serve = commands.add_parser("serve", help="run the recursive resolver")
+    serve.add_argument(
+        "-r",
+        "--resolver",
+        metavar="UPSTREAM",
+        action="append",
+        default=argparse.SUPPRESS,
+        help="recursive upstream (DNS, DoT, DoQ, HTTP, or HTTPS)",
+    )
     serve.add_argument(
         "--cert",
         metavar="DIR",
@@ -47,6 +64,14 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     resolve = commands.add_parser("resolve", help="resolve one query iteratively")
+    resolve.add_argument(
+        "-r",
+        "--resolver",
+        metavar="UPSTREAM",
+        action="append",
+        default=argparse.SUPPRESS,
+        help="recursive upstream (DNS, DoT, DoQ, HTTP, or HTTPS)",
+    )
     resolve.add_argument("name")
     resolve.add_argument("qtype", nargs="?", default="A")
 
@@ -127,6 +152,16 @@ def _contains_keyboard_interrupt(group: BaseExceptionGroup) -> bool:
     return False
 
 
+def _configure(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    try:
+        forward.configure(getattr(args, "resolver", None))
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.command == "serve" and args.https and not args.cert:
+        parser.error("--https requires --cert")
+    _apply_common(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     argv = sys.argv[1:] if argv is None else argv
@@ -134,9 +169,7 @@ def main(argv: list[str] | None = None) -> int:
         argv = ["serve"]
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.command == "serve" and args.https and not args.cert:
-        parser.error("--https requires --cert")
-    _apply_common(args)
+    _configure(args, parser)
 
     try:
         if args.command == "resolve":
