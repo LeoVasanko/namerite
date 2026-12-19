@@ -16,6 +16,7 @@ import dns.name
 import dns.rcode
 import pytest
 import trio
+from namerite import __version__
 
 from namerite import access, cache, cli, doq, maintenance, probes, resolver, server, tls
 from namerite.model import (
@@ -596,7 +597,7 @@ def test_version_and_early_tracerite(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_module("namerite", run_name="__main__")
     assert exit_info.value.code == 0
-    assert "0.1" in capsys.readouterr().out
+    assert __version__ in capsys.readouterr().out
     assert sys.excepthook.__module__ == "tracerite.hooks"
 
 

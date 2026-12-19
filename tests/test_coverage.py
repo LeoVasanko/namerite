@@ -18,6 +18,7 @@ import dns.rrset
 import namerite.__main__
 import pytest
 import trio
+from namerite import __version__
 from aioquic.quic.events import StreamDataReceived
 
 from namerite import (
@@ -179,7 +180,7 @@ def test_cli_defaults_nested_errors_and_main_guard(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["namerite", "--version"])
     with pytest.raises(SystemExit):
         runpy.run_module("namerite.cli", run_name="__main__")
-    assert "0.1" in capsys.readouterr().out
+    assert __version__ in capsys.readouterr().out
 
 
 @pytest.mark.trio
