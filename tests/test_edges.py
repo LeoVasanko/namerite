@@ -151,6 +151,48 @@ async def test_transport_failures_and_exact_eof():
 
 
 @pytest.mark.trio
+@pytest.mark.parametrize(
+    "error",
+    [OSError(113, "No route to host"), PermissionError(13, "Permission denied")],
+    ids=["ehostunreach", "eacces"],
+)
+async def test_doq_worker_network_error_preserves_udp_race(monkeypatch, error):
+    key = QueryKey.make("example.test", "A")
+    response = dns.message.make_response(dns.message.make_query(key.name, key.rdtype))
+    doq_finished = trio.Event()
+    original_doq_exchange = transport._doq_exchange
+
+    async def fail_recv(*args):
+        raise error
+
+    async def doq_exchange(*args):
+        try:
+            return await original_doq_exchange(*args)
+        finally:
+            doq_finished.set()
+
+    async def udp_exchange(*args):
+        await doq_finished.wait()
+        return response
+
+    monkeypatch.setattr(trio._socket._SocketType, "recv", fail_recv)
+    monkeypatch.setattr(transport, "_doq_exchange", doq_exchange)
+    monkeypatch.setattr(transport, "_udp_exchange", udp_exchange)
+    monkeypatch.setattr(probes, "PROTOCOLS", ("doq",))
+    async with runtime():
+        result, address, protocol = await transport.query_authoritative(
+            key,
+            ["127.0.0.1"],
+            resolution_context(),
+        )
+
+    assert result is response
+    assert (address, protocol) == ("127.0.0.1", "udp")
+    assert STATE.probe_states[EndpointKey("127.0.0.1", "doq")].status == "fail"
+    assert not STATE.doq_managers
+
+
+@pytest.mark.trio
 async def test_process_answer_aliases_and_negative_paths():
     zone = delegation(dns.name.from_text("example.test."))
     key = QueryKey.make("www.example.test", "A")

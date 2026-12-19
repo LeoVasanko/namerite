@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import time
 
@@ -258,13 +259,21 @@ async def _dot_exchange(
         return response
 
 
+class _DoqConnection(dns.quic.TrioQuicConnection):
+    async def _worker(self) -> None:
+        with contextlib.suppress(EXPECTED_ERRORS):
+            await super()._worker()
+
+
+class _DoqManager(dns.quic.TrioQuicManager):
+    def __init__(self, nursery: trio.Nursery) -> None:
+        super().__init__(nursery, verify_mode=False, server_name=None)
+        self._connection_factory = _DoqConnection
+
+
 def _doq_connection(address: str) -> dns.quic.TrioQuicConnection:
     if address not in STATE.doq_managers:
-        manager = dns.quic.TrioQuicManager(
-            STATE.runtime.nursery,
-            verify_mode=False,
-            server_name=None,
-        )
+        manager = _DoqManager(STATE.runtime.nursery)
         connection = manager.connect(address, 853)
         STATE.doq_managers[address] = DoqSession(manager, connection)
     return STATE.doq_managers[address].connection
