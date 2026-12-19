@@ -173,6 +173,19 @@ def cover_name(name, *, flags=0):
     return nsec3(previous, following, flags=flags)
 
 
+def test_exact_wildcard_nsec_nodata():
+    zone = dns.name.from_text("example.test.")
+    qname = dns.name.from_text("tracker.example.test.")
+    wildcard = rrset(
+        "*.example.test",
+        "NSEC",
+        "_acme-challenge.example.test. TXT RRSIG NSEC",
+    )
+    assert proofs.nodata_proved(qname, dns.rdatatype.A, zone, [wildcard])
+    assert not proofs.nodata_proved(qname, dns.rdatatype.TXT, zone, [wildcard])
+    assert not proofs.nxdomain_proved(qname, zone, [wildcard])
+
+
 def test_nsec3_closest_nxdomain_nodata_and_iteration_limit():
     zone = dns.name.from_text("example.test.")
     qname = dns.name.from_text("www.sub.example.test.")

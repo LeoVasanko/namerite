@@ -199,7 +199,14 @@ def nodata_proved(
             and not type_in_bitmap(entry.records[0], dns.rdatatype.CNAME)
         ):
             return True
-    return False
+    closest, _ = nsec_closest(qname, zone, nsecs)
+    wildcard = dns.name.Name((b"*", *closest.labels))
+    return any(
+        entry.name == wildcard
+        and not type_in_bitmap(entry.records[0], qtype)
+        and not type_in_bitmap(entry.records[0], dns.rdatatype.CNAME)
+        for entry in nsecs
+    )
 
 
 def wildcard_no_closer_proved(
