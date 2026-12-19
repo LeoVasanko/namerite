@@ -24,7 +24,7 @@ from aioquic.quic.events import StreamDataReceived
 from namerite import (
     access,
     cache,
-    cli,
+    __main__ as cli,
     dnssec,
     doh,
     doq,
@@ -179,7 +179,7 @@ def test_cli_defaults_nested_errors_and_main_guard(monkeypatch, capsys):
     assert cli.main(["resolve", "example.test", "A"]) == 130
     monkeypatch.setattr(sys, "argv", ["namerite", "--version"])
     with pytest.raises(SystemExit):
-        runpy.run_module("namerite.cli", run_name="__main__")
+        runpy.run_module("namerite.__main__", run_name="__main__")
     assert __version__ in capsys.readouterr().out
 
 

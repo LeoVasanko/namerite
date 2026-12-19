@@ -13,7 +13,8 @@ import dns.rrset
 import pytest
 import trio
 
-from namerite import cli, forward, resolver
+from namerite import __main__ as cli
+from namerite import forward, resolver
 from namerite.model import (
     NegativeKey,
     QueryKey,

@@ -18,7 +18,8 @@ import pytest
 import trio
 from namerite import __version__
 
-from namerite import access, cache, cli, doq, maintenance, probes, resolver, server, tls
+from namerite import __main__ as cli
+from namerite import access, cache, doq, maintenance, probes, resolver, server, tls
 from namerite.model import (
     EndpointKey,
     NegativeKey,
