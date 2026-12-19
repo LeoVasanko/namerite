@@ -122,8 +122,43 @@ def test_maintenance_readiness_and_entries(monkeypatch):
     STATE.delegations[key.name] = delegation(key.name)
     tags = [item[0].kind for item in maintenance._entries()]
     assert tags == ["answer", "nxdomain", "nodata", "delegation"]
-    assert maintenance._refresh_source(["127.0.0.1"]) == "127.0.0.1"
-    assert maintenance._refresh_source([]) == "unknown"
+    assert maintenance._refresh_ttl(RefreshTag("answer", key)) == 60
+    negative_key = NegativeKey(key.name, key.rdclass)
+    assert maintenance._refresh_ttl(RefreshTag("nxdomain", negative_key)) == 30
+    assert maintenance._refresh_ttl(RefreshTag("nodata", key)) == 30
+    assert maintenance._refresh_ttl(RefreshTag("delegation", key.name)) == 3600
+    missing = QueryKey.make("missing.test", "A")
+    assert maintenance._refresh_ttl(RefreshTag("answer", missing)) is None
+    assert maintenance._refresh_ttl(RefreshTag("other", key)) is None
+
+
+@pytest.mark.parametrize("ever_used", [True, False], ids=["used", "never-used"])
+def test_maintenance_discards_refresh_due_unused_entry(monkeypatch, caplog, ever_used):
+    now = time.monotonic()
+    monkeypatch.setattr(maintenance.time, "monotonic", lambda: now)
+    key = QueryKey.make("example.test", "A")
+    tag = RefreshTag("answer", key)
+    entry = rrset(key.name, "A", "192.0.2.1")
+    entry.received_at = now - maintenance.RECENTLY_USED_WINDOW - 42
+    entry.last_used = entry.received_at if ever_used else 0
+    entry.refresh_at = now - 1
+    entry.expires_at = now + 30
+    STATE.answers[key] = entry
+    STATE.refresh_backoff[tag] = now + 60
+    STATE.refresh_failures[tag] = 2
+    query = dns.message.make_query(key.name, key.rdtype)
+    caplog.set_level(logging.INFO, logger="namerite.access")
+
+    assert not maintenance._schedule(tag, entry, lambda: None, query)
+    assert key not in STATE.answers
+    assert tag not in STATE.refresh_backoff
+    assert tag not in STATE.refresh_failures
+    assert not maintenance._discard(tag, entry, query, now)
+    assert not maintenance._discard(RefreshTag("other", key), entry, query, now)
+    trash_messages = [
+        record.message for record in caplog.records if record.message.startswith("🗑️")
+    ]
+    assert trash_messages == ["🗑️  A example.test. unused 942s"]
 
 
 @pytest.mark.trio
@@ -140,11 +175,10 @@ async def test_refresh_success_expected_and_unexpected(caplog):
         entry.refresh_at = 0
 
         async def refresh():
+            STATE.answers[key] = rrset(key.name, "A", "192.0.2.2", ttl=300)
             return result
 
-        assert maintenance._schedule(
-            RefreshTag("answer", key), entry, refresh, query, []
-        )
+        assert maintenance._schedule(RefreshTag("answer", key), entry, refresh, query)
         await trio.testing.wait_all_tasks_blocked()
         assert not STATE.refreshing
         assert not STATE.refresh_failures
@@ -152,37 +186,38 @@ async def test_refresh_success_expected_and_unexpected(caplog):
         async def expected():
             raise ResolutionError("offline")
 
-        await maintenance._run_refresh(RefreshTag("expected", key), expected, query, [])
+        await maintenance._run_refresh(RefreshTag("expected", key), expected, query)
         assert STATE.refresh_failures[RefreshTag("expected", key)] == 1
 
         async def unexpected():
             raise RuntimeError("unexpected refresh")
 
-        await maintenance._run_refresh(
-            RefreshTag("unexpected", key), unexpected, query, []
-        )
+        await maintenance._run_refresh(RefreshTag("unexpected", key), unexpected, query)
 
         async def expected_group():
             raise ExceptionGroup("expected", [ResolutionError("offline")])
 
-        await maintenance._run_refresh(
-            RefreshTag("group", key), expected_group, query, []
-        )
+        await maintenance._run_refresh(RefreshTag("group", key), expected_group, query)
 
         async def unexpected_group():
             raise ExceptionGroup("unexpected", [RuntimeError("bad refresh")])
 
         await maintenance._run_refresh(
-            RefreshTag("bad-group", key), unexpected_group, query, []
+            RefreshTag("bad-group", key), unexpected_group, query
         )
 
         async def reported():
             raise UnexpectedResolutionError(RuntimeError("reported"), reported=True)
 
-        await maintenance._run_refresh(RefreshTag("reported", key), reported, query, [])
+        await maintenance._run_refresh(RefreshTag("reported", key), reported, query)
     assert "unexpected refresh" in caplog.text
     assert "bad refresh" in caplog.text
     assert "💣" in caplog.text
+    refresh_messages = [
+        record.message for record in caplog.records if record.message.startswith("♻️")
+    ]
+    assert refresh_messages[0].startswith("♻️  A example.test. ⟫ - TTL 300 ✅ ")
+    assert all("0.0.0.0" not in message for message in refresh_messages)
 
 
 @pytest.mark.trio
@@ -217,7 +252,7 @@ async def test_maintenance_scan_and_prime_retries(monkeypatch):
     monkeypatch.setattr(maintenance.resolver, "prime_root", prime)
     monkeypatch.setattr(maintenance.trio, "sleep", no_sleep)
     STATE.delegations[dns.name.root] = delegation(ttl=-1)
-    await maintenance._prime_root_with_retries([])
+    await maintenance._prime_root_with_retries()
     assert calls == 2
 
 

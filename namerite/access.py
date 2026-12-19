@@ -30,6 +30,7 @@ class AccessEvent(msgspec.Struct):
     result: ResolutionResult | None
     trace: Iterable[UpstreamStep] = ()
     http_status: int | None = None
+    ttl: int | None = None
 
 
 def source_ip(peer: PeerAddress, forwarded_for: str | None = None) -> str:
@@ -60,7 +61,18 @@ def _chain(
     return f"⟫ {chain}"
 
 
-def log(protocol: str, source: str, event: AccessEvent) -> None:
+def discard(query: dns.message.Message, idle: float) -> None:
+    """Write one cache-erasure entry."""
+    question = query.question[0]
+    logger.info(
+        "🗑️  %s %s unused %ds",
+        dns.rdatatype.to_text(question.rdtype),
+        question.name.to_text(),
+        max(0, int(idle)),
+    )
+
+
+def log(protocol: str, source: str | None, event: AccessEvent) -> None:
     """Write one access-log entry."""
     query = event.query
     result = event.result
@@ -92,13 +104,11 @@ def log(protocol: str, source: str, event: AccessEvent) -> None:
         else _chain(result, event.trace)
     )
     elapsed = max(0, int((time.monotonic() - event.started) * 1000))
-    logger.info(
-        "%s %s %s %s %s %s %sms",
-        protocol,
-        source,
-        qtype,
-        name,
-        resolution,
-        status,
-        elapsed,
-    )
+    parts = [protocol]
+    if source is not None:
+        parts.append(source)
+    parts.extend((qtype, name, resolution))
+    if event.ttl is not None:
+        parts.append(f"TTL {event.ttl}")
+    parts.extend((status, f"{elapsed}ms"))
+    logger.info(" ".join(parts))

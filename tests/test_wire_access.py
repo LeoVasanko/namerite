@@ -183,3 +183,20 @@ def test_access_sources_chains_and_statuses(caplog):
     assert "⟫ - ❌" in caplog.text
     assert "⟫ - 💣" in caplog.text
     assert "? ? ⟫ - ❌" in caplog.text
+
+
+def test_refresh_access_log_omits_source_and_prints_ttl(caplog):
+    key = QueryKey.make("example.test", "A")
+    query = dns.message.make_query(key.name, key.rdtype)
+    result = ResolutionResult(
+        key, dns.rcode.NOERROR, raw=dns.message.make_response(query)
+    )
+    with caplog.at_level(logging.INFO, logger="namerite.access"):
+        access.log(
+            "♻️ ",
+            None,
+            access.AccessEvent(query, time.monotonic(), result, ttl=300),
+        )
+    message = caplog.records[-1].message
+    assert message.startswith("♻️  A example.test. ⟫ - TTL 300 ✅ ")
+    assert "0.0.0.0" not in message

@@ -477,7 +477,7 @@ async def serve(
                         https=https,
                     ),
                 )
-            nursery.start_soon(maintenance.run, LISTEN_ADDRESSES)
+            nursery.start_soon(maintenance.run)
             for handler, listeners in bound.tcp:
                 nursery.start_soon(trio.serve_listeners, handler, listeners)
             for sock in bound.sockets:

@@ -25,7 +25,7 @@ from .model import (
 from .state import STATE
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable
 
     from .model import Delegation, NegativeEntry, RRsetData
 
@@ -52,15 +52,47 @@ def _ready(tag: RefreshTag, entry: RefreshEntry, now: float) -> bool:
     return _recent(entry, now)
 
 
+def _cache_for(kind: str) -> dict | None:
+    return {
+        "answer": STATE.answers,
+        "nxdomain": STATE.nxdomain,
+        "nodata": STATE.nodata,
+        "delegation": STATE.delegations,
+    }.get(kind)
+
+
+def _discard(
+    tag: RefreshTag,
+    entry: RefreshEntry,
+    query: dns.message.Message,
+    now: float,
+) -> bool:
+    entries = _cache_for(tag.kind)
+    if entries is None or entries.get(tag.key) is not entry:
+        return False
+    entries.pop(tag.key)
+    STATE.refresh_backoff.pop(tag, None)
+    STATE.refresh_failures.pop(tag, None)
+    access.discard(query, now - (entry.last_used or entry.received_at))
+    return True
+
+
 def _schedule(
     tag: RefreshTag,
     entry: RefreshEntry,
     callback: Callable[..., Awaitable[ResolutionResult]],
     query: dns.message.Message,
-    listen: Sequence[str],
     *args: object,
 ) -> bool:
     now = time.monotonic()
+    if (
+        tag not in STATE.refreshing
+        and entry.usable
+        and entry.refresh_at <= now
+        and not _recent(entry, now)
+    ):
+        _discard(tag, entry, query, now)
+        return False
     if not _ready(tag, entry, now):
         return False
     STATE.refreshing.add(tag)
@@ -69,7 +101,6 @@ def _schedule(
         tag,
         callback,
         query,
-        listen,
         *args,
     )
     return True
@@ -96,11 +127,22 @@ def _unexpected_result(
     )
 
 
+def _refresh_ttl(tag: RefreshTag) -> int | None:
+    entries = _cache_for(tag.kind)
+    if entries is None:
+        return None
+    entry = entries.get(tag.key)
+    if entry is None:
+        return None
+    if tag.kind in {"nxdomain", "nodata"}:
+        entry = entry.soa
+    return entry.ttl
+
+
 async def _run_refresh(
     tag: RefreshTag,
     callback: Callable[..., Awaitable[ResolutionResult]],
     query: dns.message.Message,
-    listen: Sequence[str],
     *args: object,
 ) -> None:
     started = time.monotonic()
@@ -129,8 +171,18 @@ async def _run_refresh(
         STATE.refreshing.discard(tag)
         access.log(
             "♻️ ",
-            _refresh_source(listen),
-            access.AccessEvent(query, started, result, trace),
+            None,
+            access.AccessEvent(
+                query,
+                started,
+                result,
+                trace,
+                ttl=(
+                    _refresh_ttl(tag)
+                    if result is not None and result.raw is not None
+                    else None
+                ),
+            ),
         )
 
 
@@ -153,7 +205,7 @@ async def _refresh_nxdomain(key: NegativeKey) -> ResolutionResult:
     )
 
 
-async def _prime_root_with_retries(listen: Sequence[str]) -> None:
+async def _prime_root_with_retries() -> None:
     while True:
         current = STATE.delegations.get(dns.name.root)
         if current is not None and current.fresh(time.monotonic()):
@@ -162,15 +214,8 @@ async def _prime_root_with_retries(listen: Sequence[str]) -> None:
             RefreshTag("delegation", dns.name.root),
             resolver.prime_root,
             dns.message.make_query(dns.name.root, dns.rdatatype.NS),
-            listen,
         )
         await trio.sleep(2.0)
-
-
-def _refresh_source(listen: Sequence[str]) -> str:
-    if listen:
-        return access.source_ip((listen[0], 0))
-    return "unknown"
 
 
 def _entries() -> list[tuple]:
@@ -220,7 +265,7 @@ def _entries() -> list[tuple]:
     return entries
 
 
-def _scan(listen: Sequence[str] = ()) -> None:
+def _scan() -> None:
     now = time.monotonic()
     root = STATE.delegations.get(dns.name.root)
     if root is not None and root.refresh_at <= now:
@@ -236,7 +281,6 @@ def _scan(listen: Sequence[str] = ()) -> None:
                 tag,
                 resolver.prime_root,
                 dns.message.make_query(dns.name.root, dns.rdatatype.NS),
-                listen,
             )
     entries = _entries()
     if not entries:
@@ -247,12 +291,12 @@ def _scan(listen: Sequence[str] = ()) -> None:
     STATE.refresh_cursor = (start + count) % len(entries)
     for index in range(count):
         tag, entry, callback, query, args = entries[(start + index) % len(entries)]
-        _schedule(tag, entry, callback, query, listen, *args)
+        _schedule(tag, entry, callback, query, *args)
 
 
-async def run(listen: Sequence[str]) -> None:
+async def run() -> None:
     """Run background refresh tasks."""
-    STATE.runtime.nursery.start_soon(_prime_root_with_retries, listen)
+    STATE.runtime.nursery.start_soon(_prime_root_with_retries)
     while True:
-        _scan(listen)
+        _scan()
         await trio.sleep(MAINTENANCE_INTERVAL)
