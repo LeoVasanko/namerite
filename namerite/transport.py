@@ -260,6 +260,12 @@ async def _dot_exchange(
 
 
 class _DoqConnection(dns.quic.TrioQuicConnection):
+    async def run(self) -> None:
+        try:
+            await super().run()
+        finally:
+            self._run_done.set()
+
     async def _worker(self) -> None:
         with contextlib.suppress(EXPECTED_ERRORS):
             await super()._worker()

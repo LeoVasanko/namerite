@@ -151,6 +151,23 @@ async def test_transport_failures_and_exact_eof():
 
 
 @pytest.mark.trio
+async def test_doq_close_completes_after_worker_error():
+    async with trio.open_nursery() as nursery:
+        manager = transport._DoqManager(nursery)
+        connection, _ = manager._connect("127.0.0.1", 853)
+
+        async def fail():
+            raise RuntimeError("worker boom")
+
+        connection._worker = fail
+        with pytest.raises(ExceptionGroup):
+            await connection.run()
+        with trio.fail_after(1):
+            await connection.close()
+        nursery.cancel_scope.cancel()
+
+
+@pytest.mark.trio
 @pytest.mark.parametrize(
     "error",
     [OSError(113, "No route to host"), PermissionError(13, "Permission denied")],
