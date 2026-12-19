@@ -12,7 +12,7 @@ import dns.rrset
 import pytest
 import trio
 
-from namerite import resolver, server, transport
+from namerite import resolver, server, transport, wire
 from namerite.model import (
     InvalidResponseError,
     QueryKey,
@@ -201,7 +201,12 @@ async def test_stale_answer_and_unexpected_resolution_error(monkeypatch, caplog)
         STATE.answers[key] = entry
         result = await resolver.resolve_query(key.name, key.rdtype)
         assert result.stale
-        assert result.answers[0].remaining_ttl(time.monotonic(), stale=True) == 30
+        assert result.answers[0].remaining_ttl(time.monotonic(), stale=True) == 0
+        assert resolver.cached_query(key.name, key.rdtype).stale
+        query = dns.message.make_query(key.name, key.rdtype)
+        response = wire.build_response(query, result, tcp=False)
+        assert response.answer[0].ttl == 0
+        assert STATE.stats["upstream_udp_queries"] == 0
         STATE.answers.clear()
 
         async def fail(*args):

@@ -52,7 +52,7 @@ def test_query_key_and_rrset_lifecycle():
     assert entry.to_rrset(entry.received_at).ttl == 5
     entry.expires_at = entry.received_at - 1
     assert not entry.fresh(entry.received_at)
-    assert entry.to_rrset(entry.received_at, stale=True).ttl == 30
+    assert entry.to_rrset(entry.received_at, stale=True).ttl == 0
     capped = RRsetData.from_records(
         key.name,
         key.rdclass,

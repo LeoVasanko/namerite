@@ -190,7 +190,7 @@ class RRsetData(msgspec.Struct):
     def remaining_ttl(self, now: float, *, stale: bool = False) -> int:
         """Return the remaining client TTL."""
         if stale and self.expires_at <= now:
-            return 30
+            return 0
         return max(0, int(self.expires_at - now))
 
     def to_rrset(self, now: float, *, stale: bool = False) -> dns.rrset.RRset:

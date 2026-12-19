@@ -648,7 +648,7 @@ async def _resolve(
             else cached_result(
                 current,
                 CachePolicy(
-                    allow_stale=False,
+                    allow_stale=context.purpose == "client",
                     purpose=context.purpose,
                     require_validation=context.dnssec,
                 ),
@@ -816,7 +816,7 @@ def cached_query(
     return cached_chain(
         QueryKey.make(name, rdtype, rdclass),
         CachePolicy(
-            allow_stale=False,
+            allow_stale=True,
             purpose="client",
             require_validation=DNSSEC,
         ),
