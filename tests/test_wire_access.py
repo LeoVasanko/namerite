@@ -177,6 +177,7 @@ def test_access_sources_chains_and_statuses(caplog):
             "127.0.0.1",
             access.AccessEvent(None, time.monotonic(), None, http_status=400),
         )
+    assert caplog.records[0].message.startswith("🔍 U53")
     assert "⟫ ns.root.test. ⟫ DoQ 192.0.2.2 ✅" in caplog.text
     assert "cached ✅" in caplog.text
     assert "cached ⚠️" in caplog.text

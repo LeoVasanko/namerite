@@ -12,6 +12,8 @@ import dns.rcode
 import dns.rdatatype
 import msgspec
 
+from .state import STATE
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
@@ -72,6 +74,25 @@ def discard(query: dns.message.Message, idle: float) -> None:
     )
 
 
+def log_cache_stats() -> None:
+    """Write one cache statistics entry."""
+    items = sum(
+        len(entries)
+        for entries in (
+            STATE.answers,
+            STATE.nxdomain,
+            STATE.nodata,
+            STATE.delegations,
+        )
+    )
+    logger.info(
+        "📊 cache items=%d hits=%.3f refreshing=%d",
+        items,
+        STATE.cache_hit_rate,
+        len(STATE.refreshing),
+    )
+
+
 def log(protocol: str, source: str | None, event: AccessEvent) -> None:
     """Write one access-log entry."""
     query = event.query
@@ -104,7 +125,7 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
         else _chain(result, event.trace)
     )
     elapsed = max(0, int((time.monotonic() - event.started) * 1000))
-    parts = [protocol]
+    parts = ["🔍", protocol] if source is not None else [protocol]
     if source is not None:
         parts.append(source)
     parts.extend((qtype, name, resolution))

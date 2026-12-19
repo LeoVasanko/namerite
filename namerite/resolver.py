@@ -15,14 +15,15 @@ import dns.rdatatype
 import msgspec
 import trio
 
+from . import access, transport
 from . import dnssec as validation
-from . import transport
 from .cache import (
     MAX_ALIASES,
     CachePolicy,
     cached_chain,
     cached_result,
     closest_delegation,
+    coverage,
     mark_delegation_unusable,
     store_delegation,
     store_nodata,
@@ -66,6 +67,8 @@ logger = logging.getLogger(__name__)
 DNSSEC = True
 RESOLUTION_TIMEOUT = 10.0
 CLIENT_TIMEOUT = 12.0
+CACHE_HIT_DECAY = 0.99
+CACHE_STATS_REQUESTS = 100
 MAX_RESOLUTION_STEPS = 64
 MAX_DELEGATIONS = 32
 MAX_ADDRESSES_PER_ZONE = 16
@@ -86,6 +89,15 @@ def _context(purpose: Purpose) -> ResolutionContext:
         purpose,
         dnssec=DNSSEC,
     )
+
+
+def _record_resolution(score: float) -> None:
+    STATE.cache_hit_rate = (
+        CACHE_HIT_DECAY * STATE.cache_hit_rate + (1 - CACHE_HIT_DECAY) * score
+    )
+    STATE.stats["resolution_queries"] += 1
+    if STATE.stats["resolution_queries"] % CACHE_STATS_REQUESTS == 0:
+        access.log_cache_stats()
 
 
 def _one_more_label(ancestor: dns.name.Name, target: dns.name.Name) -> dns.name.Name:
@@ -782,6 +794,7 @@ async def resolve_query(
     options = ResolutionOptions() if options is None else options
     key = QueryKey.make(name, rdtype, rdclass)
     use_dnssec = DNSSEC if options.dnssec is None else options.dnssec
+    cache_coverage = coverage(key)
     if not options.force_refresh:
         cached = cached_chain(
             key,
@@ -792,10 +805,12 @@ async def resolve_query(
             ),
         )
         if cached is not None:
+            _record_resolution(1.0)
             if options.purpose == "client":
                 _touch_result(cached)
             return cached
     flight_key = FlightKey(key, use_dnssec, options.force_refresh)
+    _record_resolution(cache_coverage)
     flight = STATE.inflight.get(flight_key)
     if flight is None:
         flight = Inflight(trio.Event())
@@ -833,14 +848,17 @@ def cached_query(
     rdclass: int | str = dns.rdataclass.IN,
 ) -> ResolutionResult | None:
     """Return a cached query result when available."""
-    return cached_chain(
-        QueryKey.make(name, rdtype, rdclass),
+    key = QueryKey.make(name, rdtype, rdclass)
+    result = cached_chain(
+        key,
         CachePolicy(
             allow_stale=True,
             purpose="client",
             require_validation=DNSSEC,
         ),
     )
+    _record_resolution(1.0 if result is not None else coverage(key))
+    return result
 
 
 async def _prime_root(context: ResolutionContext) -> ResolutionResult:

@@ -17,7 +17,7 @@ import dns.rcode
 import pytest
 import trio
 
-from namerite import cache, cli, doq, maintenance, probes, server, tls
+from namerite import access, cache, cli, doq, maintenance, probes, server, tls
 from namerite.model import (
     EndpointKey,
     NegativeKey,
@@ -384,6 +384,26 @@ async def test_maintenance_scan_and_prime_retries(monkeypatch):
     STATE.delegations[dns.name.root] = delegation(ttl=-1)
     await maintenance._prime_root_with_retries()
     assert calls == 2
+
+
+def test_cache_statistics_log(caplog):
+    for name in ("one.test", "two.test"):
+        entry = rrset(name, "A", "192.0.2.1")
+        STATE.answers[entry.key] = entry
+    key = QueryKey.make("negative.test", "A")
+    cache.store_nxdomain(key.name, key.rdtype, soa("test."), "client")
+    cache.store_nodata(key, soa("test."), "client")
+    STATE.delegations[dns.name.root] = delegation()
+    STATE.delegations[dns.name.from_text("child.test.")] = delegation(
+        dns.name.from_text("child.test.")
+    )
+    STATE.cache_hit_rate = 0.75
+    STATE.refreshing.add(RefreshTag("answer", key))
+    caplog.set_level(logging.INFO, logger="namerite.access")
+
+    access.log_cache_stats()
+
+    assert caplog.records[-1].message == "📊 cache items=6 hits=0.750 refreshing=1"
 
 
 def test_cli_suppresses_quic_info_logs():

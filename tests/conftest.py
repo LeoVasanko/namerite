@@ -62,6 +62,7 @@ def isolate_runtime(monkeypatch, tmp_path):
     saved_maps = [(mapping, copy.deepcopy(mapping)) for mapping in MUTABLE_MAPS]
     saved_refreshing = STATE.refreshing.copy()
     saved_cursor = STATE.refresh_cursor
+    saved_hit_rate = STATE.cache_hit_rate
     saved_runtime = copy.copy(STATE.runtime)
     saved_stats = STATE.stats.copy()
     saved_constants = {
@@ -78,6 +79,7 @@ def isolate_runtime(monkeypatch, tmp_path):
         mapping.clear()
     STATE.refreshing.clear()
     STATE.refresh_cursor = 0
+    STATE.cache_hit_rate = 1.0
     STATE.runtime = Runtime()
     STATE.stats.clear()
     original_open_tcp_stream = trio.open_tcp_stream
@@ -124,6 +126,7 @@ def isolate_runtime(monkeypatch, tmp_path):
     STATE.refreshing.clear()
     STATE.refreshing.update(saved_refreshing)
     STATE.refresh_cursor = saved_cursor
+    STATE.cache_hit_rate = saved_hit_rate
     STATE.runtime = saved_runtime
     STATE.stats.clear()
     STATE.stats.update(saved_stats)

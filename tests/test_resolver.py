@@ -64,6 +64,9 @@ async def test_cached_hit_skips_flight_scheduling():
     )
     assert internal.answers == (entry,)
     assert entry.last_used == last_used
+    assert resolver.cached_query("cached.test", "A").answers == (entry,)
+    assert STATE.stats["resolution_queries"] == 3
+    assert STATE.cache_hit_rate == 1.0
     direct = await resolver._resolve(entry.key, resolution_context())
     assert direct.answers == (entry,)
 
@@ -91,6 +94,20 @@ async def test_force_refresh_bypasses_cached_fast_path(monkeypatch):
         )
     assert result.answers == refreshed.answers
     assert result.raw is refreshed.raw
+    assert STATE.stats["resolution_queries"] == 1
+    assert STATE.cache_hit_rate == pytest.approx(0.99)
+
+
+def test_cache_hit_decay_and_report_interval(monkeypatch):
+    reports = []
+    monkeypatch.setattr(
+        resolver.access, "log_cache_stats", lambda: reports.append(STATE.cache_hit_rate)
+    )
+    for _ in range(100):
+        resolver._record_resolution(0.0)
+    assert STATE.cache_hit_rate == pytest.approx(resolver.CACHE_HIT_DECAY**100)
+    assert STATE.stats["resolution_queries"] == 100
+    assert reports == [pytest.approx(STATE.cache_hit_rate)]
 
 
 @pytest.mark.trio

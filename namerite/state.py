@@ -68,6 +68,7 @@ class ResolverState(msgspec.Struct):
     refresh_backoff: dict[RefreshTag, float] = {}
     refresh_failures: dict[RefreshTag, int] = {}
     refresh_cursor: int = 0
+    cache_hit_rate: float = 1.0
     doq_connections: dict[PeerKey, Peer] = {}
     doq_managers: dict[str, DoqSession] = {}
     stats: Counter[str] = Counter()

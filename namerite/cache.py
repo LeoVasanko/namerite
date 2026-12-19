@@ -400,6 +400,14 @@ def closest_delegation(name: dns.name.Name, purpose: Purpose) -> Delegation:
     return entry
 
 
+def coverage(key: QueryKey) -> float:
+    """Return the fraction of resolution stages covered by cached delegations."""
+    zone = closest_delegation(key.name, "internal")
+    if zone is ROOT_HINT_DELEGATION:
+        return 0.0
+    return len(zone.zone.labels) / (len(key.name.labels) + 1)
+
+
 def mark_delegation_unusable(name: dns.name.Name) -> None:
     """Mark a delegation as unusable."""
     entry = STATE.delegations.get(canonical_name(name))

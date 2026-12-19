@@ -347,3 +347,14 @@ def test_cache_limit_evicts_oldest_available_entries():
     assert old_tag not in STATE.refresh_failures
     assert STATE.stats["cache_evictions"] == 1
     cache.enforce_limit()
+
+
+def test_cache_coverage():
+    key = QueryKey.make("www.example.test", "A")
+    assert cache.coverage(key) == 0.0
+    STATE.delegations[dns.name.root] = delegation()
+    assert cache.coverage(key) == pytest.approx(0.2)
+    STATE.delegations[dns.name.from_text("example.test.")] = delegation(
+        dns.name.from_text("example.test.")
+    )
+    assert cache.coverage(key) == pytest.approx(0.6)
