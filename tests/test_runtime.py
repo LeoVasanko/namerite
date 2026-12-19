@@ -17,7 +17,7 @@ import dns.rcode
 import pytest
 import trio
 
-from namerite import access, cache, cli, doq, maintenance, probes, server, tls
+from namerite import access, cache, cli, doq, maintenance, probes, resolver, server, tls
 from namerite.model import (
     EndpointKey,
     NegativeKey,
@@ -440,6 +440,51 @@ async def test_udp_loop_starts_timer_after_receive(monkeypatch):
         await server._udp_loop(Sock(), Nursery())
     assert tasks[0][0] is server._udp_reply
     assert tasks[0][-1] == 100.25
+
+
+@pytest.mark.trio
+async def test_udp_loop_answers_cached_inline(monkeypatch):
+    resolver.DNSSEC = False
+    entry = rrset("cached.test", "A", "192.0.2.1")
+    entry.expires_at = time.monotonic() - 1
+    STATE.answers[entry.key] = entry
+    query = dns.message.make_query("cached.test", "A")
+    refreshes = []
+    monkeypatch.setattr(maintenance, "refresh_used", refreshes.append)
+
+    class Sock:
+        calls = 0
+        sent = []
+
+        async def recvfrom(self, _size):
+            self.calls += 1
+            if self.calls > 1:
+                raise RuntimeError("stop loop")
+            return query.to_wire(), ("127.0.0.1", 12345)
+
+        async def sendto(self, data, address):
+            self.sent.append((data, address))
+
+    class NoTasks:
+        def start_soon(self, *args):
+            raise AssertionError("cached response scheduled work")
+
+    events = []
+    monkeypatch.setattr(
+        server.access,
+        "log",
+        lambda protocol, source, event: events.append(event),
+    )
+    sock = Sock()
+    with pytest.raises(RuntimeError, match="stop loop"):
+        await server._udp_loop(sock, NoTasks())
+    assert len(sock.sent) == 1
+    assert events[0].result.answers == (entry,)
+    assert refreshes == [entry.key]
+    assert STATE.stats["udp_responses"] == 1
+    assert server._cached_response(dns.message.make_query("missing.test", "A")) is None
+    assert server._cached_response(dns.message.make_query("cached.test", "ANY"))
+    assert server._cached_response(dns.message.make_response(query))
 
 
 @pytest.mark.trio

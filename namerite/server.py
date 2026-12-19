@@ -156,6 +156,39 @@ async def handle_message(
     return response
 
 
+def _cached_response(
+    query: dns.message.Message,
+) -> tuple[dns.message.Message, ResolutionResult | None] | None:
+    key, error = _request_key(query)
+    if error is not None:
+        return error, None
+    result = (
+        minimal_any_result(key)
+        if key.rdtype == dns.rdatatype.ANY
+        else resolver.cached_query(key.name, key.rdtype, key.rdclass)
+    )
+    if result is None:
+        return None
+    response = build_response(query, result, tcp=False)
+    if result.stale:
+        maintenance.refresh_used(result.key)
+    return response, result
+
+
+async def _send_udp_response(
+    sock: trio.socket.SocketType,
+    address: tuple,
+    event: access.AccessEvent,
+    response_wire: bytes,
+) -> None:
+    try:
+        await sock.sendto(response_wire, address)
+        STATE.stats["udp_responses"] += 1
+    except OSError as exc:
+        logger.debug("could not send UDP response to %s: %s", address, exc)
+    access.log("U53", access.source_ip(address), event)
+
+
 async def _udp_reply(
     sock: trio.socket.SocketType,
     data: bytes,
@@ -172,15 +205,11 @@ async def _udp_reply(
     else:
         response, result = await handle_request(query, tcp=False, trace=trace)
         response_wire = response.wire
-    try:
-        await sock.sendto(response_wire, address)
-        STATE.stats["udp_responses"] += 1
-    except OSError as exc:
-        logger.debug("could not send UDP response to %s: %s", address, exc)
-    access.log(
-        "U53",
-        access.source_ip(address),
+    await _send_udp_response(
+        sock,
+        address,
         access.AccessEvent(query, started, result, trace),
+        response_wire,
     )
 
 
@@ -189,6 +218,21 @@ async def _udp_loop(sock: trio.socket.SocketType, nursery: trio.Nursery) -> None
         data, address = await sock.recvfrom(65535)
         started = time.monotonic()
         STATE.stats["udp_queries"] += 1
+        try:
+            query = dns.message.from_wire(data)
+        except dns.exception.FormError, ValueError:
+            pass
+        else:
+            cached = _cached_response(query)
+            if cached is not None:
+                response, result = cached
+                await _send_udp_response(
+                    sock,
+                    address,
+                    access.AccessEvent(query, started, result, result.trace),
+                    response.wire,
+                )
+                continue
         nursery.start_soon(_udp_reply, sock, data, address, started)
 
 

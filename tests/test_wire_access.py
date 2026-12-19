@@ -198,6 +198,18 @@ def test_refresh_access_log_omits_source_and_prints_ttl(caplog):
             None,
             access.AccessEvent(query, time.monotonic(), result, ttl=300),
         )
-    message = caplog.records[-1].message
+        traced = ResolutionResult(
+            key,
+            dns.rcode.NOERROR,
+            trace=(UpstreamStep("192.0.2.1", "udp", dns.name.root, None),),
+        )
+        access.log(
+            "♻️ ",
+            None,
+            access.AccessEvent(query, time.monotonic(), traced, ttl=300),
+        )
+    message = caplog.records[-2].message
     assert message.startswith("♻️  A example.test. ⟫ - TTL 300 ✅ ")
     assert "0.0.0.0" not in message
+    assert "⟫ 192.0.2.1 TTL 300 ✅" in caplog.records[-1].message
+    assert "cached" not in caplog.records[-1].message

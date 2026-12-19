@@ -121,7 +121,10 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
         status = "❌"
     resolution = (
         "cached"
-        if result is not None and result.raw is None and not result.unexpected_error
+        if result is not None
+        and result.raw is None
+        and not result.trace
+        and not result.unexpected_error
         else _chain(result, event.trace)
     )
     elapsed = max(0, int((time.monotonic() - event.started) * 1000))
