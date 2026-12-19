@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import logging
+import time
+
+import dns.flags
+import dns.message
+import dns.name
+import dns.opcode
+import dns.rcode
+import dns.rdata
+import dns.rdataclass
+import dns.rdatatype
+import dns.rrset
+
+from namerite import access, random, wire
+from namerite.model import QueryKey, ResolutionResult, UpstreamStep
+from tests.support import rrset
+
+
+def test_query_creation_and_response_matching(monkeypatch):
+    monkeypatch.setattr(random, "take", lambda count: b"\x01" * count)
+    wire.DNSSEC = False
+    original = dns.name.from_text("MiXeD.Example.TEST.")
+    randomized = wire.randomized_name(original)
+    assert randomized.canonicalize() == original
+    assert randomized.to_text() == "mIxEd.eXAMPLE.test."
+    assert wire.randomized_name(dns.name.from_text("123.test.")) == dns.name.from_text(
+        "123.test."
+    )
+    key = QueryKey.make(original, "A")
+    query = wire.make_upstream_query(key)
+    assert query.edns >= 0
+    assert not query.flags & (dns.flags.RD | dns.flags.AD | dns.flags.CD)
+    plain = wire.make_upstream_query(key, use_edns=False)
+    assert not plain.ednsflags & dns.flags.DO
+    response = dns.message.make_response(query)
+    assert wire.valid_response(query, response)
+    response.id ^= 1
+    assert not wire.valid_response(query, response)
+
+
+def test_random_pool_refresh_and_rejection(monkeypatch):
+    monkeypatch.setattr(random._pool, "data", b"\x01\x02")
+    monkeypatch.setattr(random._pool, "position", 0)
+    monkeypatch.setattr(
+        random.secrets, "token_bytes", lambda _: b"\x03" * random.POOL_SIZE
+    )
+    assert random.take(1) == b"\x01"
+    assert random.take(2) == b"\x03\x03"
+    assert random._pool.position == 2
+    draws = iter((b"\xff\xff", b"\x00\x02"))
+    monkeypatch.setattr(random, "take", lambda _: next(draws))
+    assert random.randbelow(3) == 2
+
+
+def test_collect_rrsets_and_secure_response_rendering():
+    name = dns.name.from_text("example.test.")
+    answer = dns.rrset.from_text(name, 60, "IN", "A", "192.0.2.1")
+    signature = dns.rrset.from_text(
+        name,
+        60,
+        "IN",
+        "RRSIG",
+        "A 8 2 60 20350101000000 20250101000000 12345 example.test. AA==",
+    )
+    collected = wire.collect_rrsets([answer, signature], source="test", credibility=3)
+    entry = collected[QueryKey.make(name, "A")]
+    assert entry.records == tuple(answer)
+    assert entry.rrsigs == tuple(signature)
+    entry.validation = "secure"
+    result = ResolutionResult(
+        QueryKey.make(name, "A"),
+        dns.rcode.NOERROR,
+        answers=(entry,),
+        authority=(),
+        raw=dns.message.Message(),
+    )
+    query = dns.message.make_query(name, "A", use_edns=True, want_dnssec=True)
+    query.flags |= dns.flags.AD
+    response = wire.build_response(query, result, tcp=True)
+    assert response.flags & dns.flags.AD
+    assert response.answer[0].rdtype == dns.rdatatype.A
+    assert response.answer[1].rdtype == dns.rdatatype.RRSIG
+    plain_query = dns.message.make_query(name, "A")
+    plain_query.flags |= dns.flags.AD
+    plain = wire.build_response(plain_query, result, tcp=False)
+    assert plain.flags & dns.flags.AD
+    assert len(plain.answer) == 1
+    insecure = ResolutionResult(
+        QueryKey.make(name, "A"),
+        dns.rcode.NOERROR,
+        answers=(rrset(name, "A", "192.0.2.1"),),
+    )
+    assert (
+        not wire.build_response(plain_query, insecure, tcp=False).flags & dns.flags.AD
+    )
+
+
+def test_response_sizes_and_local_answers():
+    name = dns.name.from_text("large.test.")
+    entries = tuple(
+        rrset(name, "TXT", f'"{index:03d}' + "x" * 200 + '"') for index in range(12)
+    )
+    result = ResolutionResult(
+        QueryKey.make(name, "TXT"), dns.rcode.NOERROR, answers=entries
+    )
+    query = dns.message.make_query(name, "TXT")
+    udp = wire.build_response(query, result, tcp=False)
+    assert dns.message.from_wire(udp.wire).flags & dns.flags.TC
+    tcp = wire.build_response(query, result, tcp=True)
+    assert not tcp.flags & dns.flags.TC
+    error = wire.error_response(query, dns.rcode.SERVFAIL)
+    assert error.rcode() == dns.rcode.SERVFAIL
+    assert error.flags & dns.flags.RA
+    any_result = wire.minimal_any_result(QueryKey.make(name, "ANY"))
+    assert any_result.answers[0].records[0].cpu == b"RFC8482"
+    assert wire.supported_query(query)
+    assert not wire.supported_query(dns.message.make_response(query))
+    assert not wire.supported_query(dns.message.Message())
+    opcode_query = dns.message.make_query(name, "A")
+    opcode_query.flags |= dns.opcode.IQUERY << 11
+    assert not wire.supported_query(opcode_query)
+
+
+def test_access_sources_chains_and_statuses(caplog):
+    assert access.source_ip(("127.0.0.1", 53)) == "127.0.0.1"
+    assert access.source_ip(("2001:db8::1%eth0", 53, 0, 0)) == "2001:db8::1"
+    assert (
+        access.source_ip(("192.0.2.2", 53), "203.0.113.8, 192.0.2.1") == "203.0.113.8"
+    )
+    assert access.source_ip(None, "also-not-an-ip") == "unknown"
+    first = UpstreamStep(
+        "192.0.2.1", "udp", dns.name.root, dns.name.from_text("ns.root.test.")
+    )
+    second = UpstreamStep("192.0.2.2", "doq", dns.name.root, None)
+    key = QueryKey.make("example.test", "A")
+    traced = ResolutionResult(
+        key, dns.rcode.NOERROR, raw=dns.message.Message(), trace=(first, second)
+    )
+    assert access._chain(traced) == "⟫ ns.root.test. ⟫ DoQ 192.0.2.2"
+    assert access._chain(None, (first,)) == "⟫ ns.root.test."
+    assert access._chain(None) == "⟫ -"
+    query = dns.message.make_query(key.name, key.rdtype)
+    with caplog.at_level(logging.INFO, logger="namerite.access"):
+        access.log(
+            "U53", "127.0.0.1", access.AccessEvent(query, time.monotonic(), traced)
+        )
+        access.log(
+            "U53",
+            "127.0.0.1",
+            access.AccessEvent(
+                query, time.monotonic(), ResolutionResult(key, dns.rcode.NOERROR)
+            ),
+        )
+        access.log(
+            "U53",
+            "127.0.0.1",
+            access.AccessEvent(
+                query, time.monotonic(), ResolutionResult(key, dns.rcode.NXDOMAIN)
+            ),
+        )
+        access.log(
+            "U53", "127.0.0.1", access.AccessEvent(query, time.monotonic(), None)
+        )
+        access.log(
+            "U53",
+            "127.0.0.1",
+            access.AccessEvent(
+                query,
+                time.monotonic(),
+                ResolutionResult(key, dns.rcode.SERVFAIL, unexpected_error=True),
+            ),
+        )
+        access.log(
+            "DoH",
+            "127.0.0.1",
+            access.AccessEvent(None, time.monotonic(), None, http_status=400),
+        )
+    assert "⟫ ns.root.test. ⟫ DoQ 192.0.2.2 ✅" in caplog.text
+    assert "cached ✅" in caplog.text
+    assert "cached ⚠️" in caplog.text
+    assert "⟫ - ❌" in caplog.text
+    assert "⟫ - 💣" in caplog.text
+    assert "? ? ⟫ - ❌" in caplog.text

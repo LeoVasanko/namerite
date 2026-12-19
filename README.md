@@ -1,0 +1,103 @@
+# Namerite
+
+[![CI](https://git.zi.fi/LeoVasanko/namerite/badges/workflows/ci.yml/badge.svg?branch=main)](https://git.zi.fi/LeoVasanko/namerite/actions/workflows/ci.yml)
+![Tests](docs/img/tests-badge.svg)
+![Coverage](docs/img/coverage-badge.svg)
+
+Namerite is a self-hosted alternative to Google Public DNS, Cloudflare’s
+1.1.1.1 and Quad9. Many DNS servers you can run at home still forward your
+lookups to a public DNS service. Namerite handles them itself, so you don’t
+have to give one provider a complete picture of the domains your devices
+look up.
+
+Some DNS answers expire in less than a minute. Namerite automatically
+refreshes them in the background before they expire, so the next time you
+visit a site, your device can get an answer straight from memory without
+waiting for another lookup.
+
+Run Namerite on your computer or router. There’s no configuration file or
+database to manage. The cache lives entirely in RAM and clears on restart.
+
+To help keep your browsing private, Namerite encrypts DNS lookups when
+possible ([RFC 9539](https://www.rfc-editor.org/rfc/rfc9539.html)). It also
+validates DNSSEC and supports UDP, TCP, DNS over TLS (DoT), DNS over QUIC
+(DoQ), and DNS over HTTPS (DoH).
+
+## Quick Start
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run:
+
+```sh
+uvx namerite
+```
+
+Namerite listens on all network interfaces using `0.0.0.0` and `::`. UDP and
+TCP DNS use port 53, with plaintext HTTP/1.1 DoH detected on the TCP
+listener. DoT and DoQ use port 853; HTTPS uses port 443. Set your
+computer’s DNS server to `127.0.0.1`; no custom port is needed.
+
+Port 53 requires elevated permissions on some systems. If necessary, run
+Namerite with the appropriate permission to bind it. Alternatively,
+`--high-ports` adds 1000 to the listening ports, using 1053, 1853, and
+1443 instead:
+
+```sh
+uvx namerite --high-ports
+```
+
+To install the command permanently, run:
+
+```sh
+uv tool install namerite
+```
+
+## HTTPS and certificates
+
+Use `--cert DIR` to load `fullchain.pem` and `privkey.pem` from a directory.
+Namerite reloads them every minute, so renewed certificates are picked up
+without restarting.
+
+Add `--https` to serve DoH over HTTPS on port 443 using both HTTP/1.1 and
+HTTP/3. It requires `--cert`:
+
+```sh
+uvx namerite --cert /path/to/certificates --https
+```
+
+With `--high-ports`, HTTPS listens on port 1443 instead.
+
+Without `--https`, the plaintext HTTP/1.1 DoH server remains available on
+TCP port 53. DoT and DoQ are always enabled.
+
+## Using Namerite with dnsmasq
+
+If you use dnsmasq for local names, it can forward public lookups to
+Namerite. Start Namerite with `--high-ports` so dnsmasq can keep using port
+53 while Namerite listens on all interfaces.
+
+In `dnsmasq.conf`, replace any existing default upstream servers with these
+lines, then restart dnsmasq.
+
+```ini
+no-resolv
+server=127.0.0.1#1053
+```
+
+Leave your devices pointed at dnsmasq. It answers local queries and forwards
+public lookups to Namerite.
+
+## Tests
+
+```sh
+uv run nox
+```
+
+Combined coverage reports are written to `htmlcov/index.html` and `coverage.xml`.
+
+Generate the test and coverage badges with `uv run nox -s badges`. They are
+written to `docs/img` and updated automatically by the main-branch Forgejo
+Actions workflow.
+
+Badge commits require a Forgejo Actions (Local) Authorized Integration for
+`ci.yml` on `main` with repository write capability. Set the repository
+variable `BADGES_AUDIENCE` to the integration’s Audience value.

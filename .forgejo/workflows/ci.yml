@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+enable-openid-connect: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: linux
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Install uv
+        uses: https://github.com/astral-sh/setup-uv@v7
+      - name: Run Ruff checks
+        run: uv run nox -s lint
+
+  test:
+    name: Test Python ${{ matrix.python-version }}
+    runs-on: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14", "3.15"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Install uv
+        uses: https://github.com/astral-sh/setup-uv@v7
+      - name: Run tests
+        run: uv run nox -s test-${{ matrix.python-version }}
+      - name: Upload coverage data
+        uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.python-version }}
+          path: .coverage.*
+          include-hidden-files: true
+      - name: Upload test results
+        if: matrix.python-version == '3.15'
+        uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: test-results
+          path: tests-results.xml
+
+  coverage:
+    name: Coverage Report & Badges
+    runs-on: linux
+    needs: test
+    if: forgejo.ref_name == 'main'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: https://github.com/astral-sh/setup-uv@v7
+      - name: Download coverage data
+        uses: https://code.forgejo.org/forgejo/download-artifact@v4
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+      - name: Download test results
+        uses: https://code.forgejo.org/forgejo/download-artifact@v4
+        with:
+          name: test-results
+      - name: Combine coverage and generate reports
+        run: uv run nox -s cov-combine
+      - name: Generate badges
+        run: uv run nox -s badges
+      - name: Fetch Authorized Integration JWT
+        id: jwt
+        env:
+          AUD: ${{ vars.BADGES_AUDIENCE }}
+        run: |
+          jwt=$(curl --fail \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" \
+            | jq -r ".value")
+          echo "::add-mask::$jwt"
+          echo "jwt=$jwt" >> "$FORGEJO_OUTPUT"
+      - name: Commit updated badges
+        run: |
+          git config user.name "forgejo-actions"
+          git config user.email "forgejo-actions@localhost"
+          git add docs/img/*-badge.svg
+          if git diff --cached --quiet; then
+            echo "Badges are already up to date"
+            exit 0
+          fi
+          git commit -m "Update test and coverage badges [skip ci]"
+          git -c http.extraHeader="Authorization: Bearer ${{ steps.jwt.outputs.jwt }}" push
+      - name: Upload coverage report
+        uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            htmlcov/
+            coverage.xml

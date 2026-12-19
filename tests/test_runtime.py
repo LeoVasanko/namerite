@@ -1,0 +1,379 @@
+from __future__ import annotations
+
+import logging
+import runpy
+import shutil
+import ssl
+import sys
+import time
+from functools import partial
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import dns.message
+import dns.name
+import dns.rcode
+import pytest
+import trio
+
+from namerite import cache, cli, doq, maintenance, probes, server, tls
+from namerite.model import (
+    EndpointKey,
+    NegativeKey,
+    ProbeState,
+    QueryKey,
+    RefreshTag,
+    ResolutionError,
+    ResolutionResult,
+    UnexpectedResolutionError,
+)
+from namerite.state import STATE
+from tests.support import delegation, rrset, runtime, soa
+
+
+def test_probe_lifecycle():
+    address = "192.0.2.1"
+    assert probes.selection(address) == (["udp"], ["dot", "doq"])
+    probes.initiated(address, "dot")
+    probes.initiated(address, "doq")
+    assert probes.selection(address) == (["udp"], [])
+    probes.succeeded(address, "dot")
+    probes.succeeded(address, "doq", established=True)
+    established, pending = probes.selection(address)
+    assert established == ["dot", "doq"]
+    assert not pending
+    for protocol in ("dot", "doq"):
+        state = STATE.probe_states[EndpointKey(address, protocol)]
+        state.session = None
+        state.last_response = time.time() - probes.PROBE_PERSISTENCE - 1
+    assert probes.selection(address)[0] == ["udp"]
+    probes.failed(address, "dot", timed_out=True)
+    assert probes.selection(address)[0] == ["udp"]
+    STATE.probe_states[EndpointKey(address, "dot")].completed = 0
+    assert "dot" in probes.selection(address)[1]
+    STATE.probe_states[EndpointKey(address, "doq")].session = "pending"
+    STATE.probe_states[EndpointKey(address, "doq")].initiated = 0
+    assert STATE.probe_states[EndpointKey(address, "doq")].status == "success"
+    assert probes.selection(address)[1] == ["dot"]
+    assert STATE.probe_states[EndpointKey(address, "doq")].status == "timeout"
+
+
+def test_stale_pending_probe():
+    state = probes._state("192.0.2.2", "dot")
+    state.session = "pending"
+    state.initiated = time.time() - probes.ENCRYPTED_TIMEOUT - 1
+    assert probes.selection("192.0.2.2")[0] == ["udp"]
+    assert state.status == "timeout"
+
+
+def test_tls_generation_cache_and_certbot_layout(tmp_path):
+    certificate_path, key_path = tls.material()
+    assert Path(certificate_path).is_file()
+    assert Path(key_path).is_file()
+    assert tls.material() == (certificate_path, key_path)
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(certificate_path, key_path)
+    STATE.runtime.tls_material = None
+    assert tls.material() == (certificate_path, key_path)
+    STATE.runtime.tls_material = None
+    with pytest.raises(FileNotFoundError):
+        tls.material(str(tmp_path / "missing"))
+    certbot = tmp_path / "certbot"
+    certbot.mkdir()
+    shutil.copyfile(certificate_path, certbot / "fullchain.pem")
+    shutil.copyfile(key_path, certbot / "privkey.pem")
+    certificate, key = tls._generate()
+    assert certificate.startswith(b"-----BEGIN CERTIFICATE-----")
+    assert b"PRIVATE KEY-----" in key.splitlines()[0]
+    assert tls.material(str(certbot)) == (
+        str(certbot / "fullchain.pem"),
+        str(certbot / "privkey.pem"),
+    )
+
+
+def test_maintenance_readiness_and_entries(monkeypatch):
+    now = time.monotonic()
+    entry = rrset("example.test", "A", "192.0.2.1")
+    entry.last_used = now
+    entry.refresh_at = now - 1
+    tag = RefreshTag("answer", entry.key)
+    assert maintenance._recent(entry, now)
+    assert maintenance._ready(tag, entry, now)
+    STATE.refreshing.add(tag)
+    assert not maintenance._ready(tag, entry, now)
+    STATE.refreshing.clear()
+    entry.usable = False
+    assert not maintenance._ready(tag, entry, now)
+    entry.usable = True
+    entry.refresh_at = now + 1
+    assert not maintenance._ready(tag, entry, now)
+    entry.refresh_at = now - 1
+    STATE.refresh_backoff[tag] = now + 1
+    assert not maintenance._ready(tag, entry, now)
+    STATE.refresh_backoff.clear()
+    entry.last_used = now - maintenance.RECENTLY_USED_WINDOW - 1
+    assert not maintenance._ready(tag, entry, now)
+    key = entry.key
+    STATE.answers[key] = entry
+    STATE.nxdomain[NegativeKey(key.name, key.rdclass)] = cache.store_nxdomain(
+        key.name, key.rdtype, soa("example.test."), "client"
+    )
+    STATE.nodata[key] = cache.store_nodata(key, soa("example.test."), "client")
+    STATE.delegations[dns.name.root] = delegation()
+    STATE.delegations[key.name] = delegation(key.name)
+    tags = [item[0].kind for item in maintenance._entries()]
+    assert tags == ["answer", "nxdomain", "nodata", "delegation"]
+    assert maintenance._refresh_source(["127.0.0.1"]) == "127.0.0.1"
+    assert maintenance._refresh_source([]) == "unknown"
+
+
+@pytest.mark.trio
+async def test_refresh_success_expected_and_unexpected(caplog):
+    caplog.set_level(logging.INFO)
+    key = QueryKey.make("example.test", "A")
+    query = dns.message.make_query(key.name, key.rdtype)
+    result = ResolutionResult(
+        key, dns.rcode.NOERROR, raw=dns.message.make_response(query)
+    )
+    async with runtime() as nursery:
+        entry = rrset(key.name, "A", "192.0.2.1")
+        entry.last_used = time.monotonic()
+        entry.refresh_at = 0
+
+        async def refresh():
+            return result
+
+        assert maintenance._schedule(
+            RefreshTag("answer", key), entry, refresh, query, []
+        )
+        await trio.testing.wait_all_tasks_blocked()
+        assert not STATE.refreshing
+        assert not STATE.refresh_failures
+
+        async def expected():
+            raise ResolutionError("offline")
+
+        await maintenance._run_refresh(RefreshTag("expected", key), expected, query, [])
+        assert STATE.refresh_failures[RefreshTag("expected", key)] == 1
+
+        async def unexpected():
+            raise RuntimeError("unexpected refresh")
+
+        await maintenance._run_refresh(
+            RefreshTag("unexpected", key), unexpected, query, []
+        )
+
+        async def expected_group():
+            raise ExceptionGroup("expected", [ResolutionError("offline")])
+
+        await maintenance._run_refresh(
+            RefreshTag("group", key), expected_group, query, []
+        )
+
+        async def unexpected_group():
+            raise ExceptionGroup("unexpected", [RuntimeError("bad refresh")])
+
+        await maintenance._run_refresh(
+            RefreshTag("bad-group", key), unexpected_group, query, []
+        )
+
+        async def reported():
+            raise UnexpectedResolutionError(RuntimeError("reported"), reported=True)
+
+        await maintenance._run_refresh(RefreshTag("reported", key), reported, query, [])
+    assert "unexpected refresh" in caplog.text
+    assert "bad refresh" in caplog.text
+    assert "💣" in caplog.text
+
+
+@pytest.mark.trio
+async def test_maintenance_scan_and_prime_retries(monkeypatch):
+    now = time.monotonic()
+    for index in range(10):
+        entry = rrset(f"host{index}.test", "A", "192.0.2.1")
+        entry.last_used = now
+        entry.refresh_at = 0
+        STATE.answers[entry.key] = entry
+    scheduled = []
+    monkeypatch.setattr(
+        maintenance, "_schedule", lambda tag, *args: scheduled.append(tag) or True
+    )
+    maintenance._scan()
+    maintenance._scan()
+    assert len(scheduled) == 8
+    assert STATE.refresh_cursor == 8
+    calls = 0
+
+    async def prime():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ResolutionError("try again")
+        STATE.delegations[dns.name.root] = delegation()
+        return ResolutionResult(QueryKey.make(".", "NS"), dns.rcode.NOERROR)
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(maintenance.resolver, "prime_root", prime)
+    monkeypatch.setattr(maintenance.trio, "sleep", no_sleep)
+    STATE.delegations[dns.name.root] = delegation(ttl=-1)
+    await maintenance._prime_root_with_retries([])
+    assert calls == 2
+
+
+def test_cli_resolution_serve_and_errors(monkeypatch, capsys):
+    key = QueryKey.make("example.test", "A")
+    query = dns.message.make_query(key.name, key.rdtype)
+    answer = rrset(key.name, "A", "192.0.2.1")
+    result = ResolutionResult(
+        key, dns.rcode.NOERROR, answers=(answer,), raw=dns.message.make_response(query)
+    )
+    monkeypatch.setattr(cli.resolver, "resolve_query", AsyncMock(return_value=result))
+    monkeypatch.setattr(cli.transport, "close_encrypted_sessions", AsyncMock())
+    assert cli.main(["resolve", "example.test", "A"]) == 0
+    assert "192.0.2.1" in capsys.readouterr().out
+    monkeypatch.setattr(cli.server, "serve", AsyncMock())
+    assert cli.main(["serve"]) == 0
+    assert cli.server.serve.await_args.kwargs == {
+        "tls_dir": None,
+        "https": False,
+        "high_ports": False,
+    }
+    monkeypatch.setattr(
+        cli.resolver,
+        "resolve_query",
+        AsyncMock(side_effect=ResolutionError("expected failure")),
+    )
+    assert cli.main(["resolve", "example.test", "A"]) == 2
+    assert "expected failure" in capsys.readouterr().err
+    monkeypatch.setattr(
+        cli.resolver,
+        "resolve_query",
+        AsyncMock(
+            side_effect=ExceptionGroup("expected", [ResolutionError("group failure")])
+        ),
+    )
+    assert cli.main(["resolve", "example.test", "A"]) == 2
+    monkeypatch.setattr(
+        cli.resolver, "resolve_query", AsyncMock(side_effect=KeyboardInterrupt)
+    )
+    assert cli.main(["resolve", "example.test", "A"]) == 130
+
+
+def test_version_and_early_tracerite(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["namerite", "--version"])
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_module("namerite", run_name="__main__")
+    assert exit_info.value.code == 0
+    assert "0.1" in capsys.readouterr().out
+    assert sys.excepthook.__module__ == "tracerite.hooks"
+
+
+@pytest.mark.trio
+async def test_certificate_reload(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    certificate, key = tls._generate()
+    (tmp_path / "fullchain.pem").write_bytes(certificate)
+    (tmp_path / "privkey.pem").write_bytes(key)
+    configuration = doq.make_configuration(str(tmp_path), https=True)
+    STATE.runtime.dot_ssl_context = server._ssl_context(str(tmp_path), https=True)
+    previous_certificate = configuration.certificate
+    previous_context = STATE.runtime.dot_ssl_context
+    certificate, key = tls._generate()
+    (tmp_path / "fullchain.pem").write_bytes(certificate)
+    (tmp_path / "privkey.pem").write_bytes(key)
+    server.CERT_RELOAD_INTERVAL = 0.01
+    async with trio.open_nursery() as nursery:
+        nursery.start_soon(
+            partial(
+                server._reload_certificates, str(tmp_path), configuration, https=True
+            )
+        )
+        await trio.sleep(0.04)
+        assert configuration.certificate != previous_certificate
+        assert STATE.runtime.dot_ssl_context is not previous_context
+
+        def fail(*_):
+            raise OSError("renewal")
+
+        monkeypatch.setattr(server.tls, "material", fail)
+        with trio.fail_after(1):
+            while "could not reload certificates" not in caplog.text:
+                await trio.sleep(0.01)
+        nursery.cancel_scope.cancel()
+
+
+def test_https_requires_cert(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["serve", "--https"])
+    assert exit_info.value.code == 2
+    assert "--https requires --cert" in capsys.readouterr().err
+
+
+@pytest.mark.trio
+async def test_bind_errors_are_aggregated(monkeypatch):
+    class FailingSocket:
+        def __init__(self):
+            self.closed = False
+
+        async def bind(self, address):
+            raise OSError("QUIC busy")
+
+        def close(self):
+            self.closed = True
+
+    async def udp_failure(*_):
+        raise OSError("UDP busy")
+
+    async def tcp_failure(*_, **__):
+        raise OSError("TCP busy")
+
+    monkeypatch.setattr(server, "LISTEN_ADDRESSES", ("0.0.0.0",))
+    monkeypatch.setattr(server, "_udp_socket", udp_failure)
+    monkeypatch.setattr(server.trio, "open_tcp_listeners", tcp_failure)
+    monkeypatch.setattr(server.doq, "listener_socket", lambda _: FailingSocket())
+    with pytest.raises(server.ListenError) as error:
+        await server.serve(https=True, high_ports=True)
+    message = str(error.value)
+    for port in (1053, 1853, 1443):
+        for protocol in ("tcp", "udp"):
+            assert f"0.0.0.0:{port}/{protocol}" in message
+    assert "UDP busy" in message
+    assert "TCP busy" in message
+    assert "QUIC busy" in message
+
+
+def test_cli_bind_error_is_clean(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli.server,
+        "serve",
+        AsyncMock(side_effect=server.ListenError("could not bind listeners: busy")),
+    )
+    assert cli.main(["serve"]) == 2
+    error = capsys.readouterr().err
+    assert error == "could not bind listeners: busy\n"
+    assert "Traceback" not in error
+
+
+@pytest.mark.trio
+async def test_bound_listeners_close():
+    class Resource:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+        async def aclose(self):
+            self.closed = True
+
+    udp = Resource()
+    tcp = Resource()
+    quic = Resource()
+    bound = server.BoundListeners(
+        sockets=[udp],
+        tcp=[(None, [tcp])],
+        quic=[("0.0.0.0", 1053, quic)],
+    )
+    await bound.close()
+    assert udp.closed and tcp.closed and quic.closed

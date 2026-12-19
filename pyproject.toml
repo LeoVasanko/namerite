@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[project]
+name = "namerite"
+dynamic = ["version"]
+description = "A caching iterative DNS resolver using Trio"
+readme = "README.md"
+authors = [
+    {name = "Leo Vasanko"},
+]
+requires-python = ">=3.14"
+dependencies = [
+    "dnspython[dnssec,doq]~=2.9",
+    "msgspec>=0.23.0",
+    "tracerite>=2.6.5",
+    "trio>=0.30",
+]
+
+[project.scripts]
+namerite = "namerite.__main__:main"
+
+[project.urls]
+Homepage = "https://git.zi.fi/LeoVasanko/namerite"
+Repository = "https://github.com/LeoVasanko/namerite"
+
+[tool.hatch.version]
+source = "vcs"
+
+[dependency-groups]
+dev = [
+    "coverage>=7.18.0",
+    "nox>=2026.10.20",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "pytest-trio>=0.8.0",
+    "ruff>=0.17.8",
+]
+
+[tool.hatch.build]
+packages = ["namerite"]
+only-packages = true
+
+[tool.hatch.build.targets.sdist]
+only-include = ["namerite", "README.md", "pyproject.toml"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = ["CPY", "D203", "D212"]
+per-file-ignores = { "tests/**" = ["ALL"] }
+
+[tool.ruff.format]
+docstring-code-format = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["namerite"]
+branch = true
+relative_files = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+fail_under = 100

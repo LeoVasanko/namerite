@@ -1,0 +1,499 @@
+"""UDP, TCP, TLS, and HTTP listeners."""
+
+from __future__ import annotations
+
+import logging
+import socket
+import ssl
+import time
+from functools import partial
+from typing import Self
+
+import dns.exception
+import dns.flags
+import dns.message
+import dns.opcode
+import dns.rcode
+import dns.rdataclass
+import dns.rdatatype
+import msgspec
+import trio
+
+from . import access, doh, doq, maintenance, resolver, tls, transport
+from .errors import EXPECTED_ERRORS
+from .model import (
+    QueryKey,
+    ResolutionResult,
+    UnexpectedResolutionError,
+    UpstreamStep,
+)
+from .state import STATE
+from .wire import (
+    build_response,
+    error_response,
+    minimal_any_result,
+    supported_query,
+)
+
+logger = logging.getLogger(__name__)
+
+DNS_TCP_LENGTH_BYTES = 2
+TCP_IDLE_TIMEOUT = 30.0
+LISTEN_ADDRESSES = ("0.0.0.0", "::")  # noqa: S104
+CERT_RELOAD_INTERVAL = 60.0
+
+
+class ListenError(Exception):
+    """One or more listeners could not be bound."""
+
+
+def formerr_wire(data: bytes) -> bytes:
+    """Build a FORMERR response for malformed DNS bytes."""
+    identifier = (
+        int.from_bytes(data[:DNS_TCP_LENGTH_BYTES], "big")
+        if len(data) >= DNS_TCP_LENGTH_BYTES
+        else 0
+    )
+    response = dns.message.Message(identifier)
+    response.flags = dns.flags.QR | dns.flags.RA
+    response.set_rcode(dns.rcode.FORMERR)
+    return response.to_wire()
+
+
+def _request_key(
+    query: dns.message.Message,
+) -> tuple[QueryKey | None, dns.message.Message | None]:
+    if dns.opcode.from_flags(query.flags) != dns.opcode.QUERY:
+        return None, error_response(query, dns.rcode.NOTIMP)
+    if not supported_query(query):
+        return None, error_response(query, dns.rcode.FORMERR)
+    question = query.question[0]
+    key = QueryKey.make(question.name, question.rdtype, question.rdclass)
+    if key.rdclass != dns.rdataclass.IN or key.rdtype in {
+        dns.rdatatype.AXFR,
+        dns.rdatatype.IXFR,
+    }:
+        return None, error_response(query, dns.rcode.REFUSED)
+    return key, None
+
+
+async def _lookup_request(
+    key: QueryKey,
+    query: dns.message.Message,
+) -> ResolutionResult | None:
+    if key.rdtype == dns.rdatatype.ANY:
+        return minimal_any_result(key)
+    if query.flags & dns.flags.RD:
+        return await resolver.resolve_query(key.name, key.rdtype, key.rdclass)
+    return resolver.cached_query(key.name, key.rdtype, key.rdclass)
+
+
+def _request_failure(
+    query: dns.message.Message,
+    key: QueryKey,
+    error: Exception,
+    trace: list[UpstreamStep] | None,
+) -> tuple[dns.message.Message, ResolutionResult | None]:
+    STATE.stats["servfail_responses"] += 1
+    failure_trace = tuple(trace or ()) or getattr(error, "trace", ())
+    if trace is not None and not trace:
+        trace.extend(failure_trace)
+    if isinstance(error, EXPECTED_ERRORS):
+        logger.info("resolution failed for %s %s: %s", key.name, key.type_name, error)
+        return error_response(query, dns.rcode.SERVFAIL), None
+    return error_response(query, dns.rcode.SERVFAIL), ResolutionResult(
+        key,
+        dns.rcode.SERVFAIL,
+        trace=failure_trace,
+        unexpected_error=True,
+    )
+
+
+async def handle_request(
+    query: dns.message.Message,
+    *,
+    tcp: bool,
+    trace: list[UpstreamStep] | None = None,
+) -> tuple[dns.message.Message, ResolutionResult | None]:
+    """Resolve or reject one client request."""
+    key, error = _request_key(query)
+    if error is not None:
+        return error, None
+    try:
+        result = await _lookup_request(key, query)
+        if result is None:
+            return error_response(query, dns.rcode.REFUSED), None
+        if trace is not None:
+            trace.extend(result.trace)
+        return build_response(query, result, tcp=tcp), result
+    except UnexpectedResolutionError as exc:
+        if not exc.reported:
+            logger.exception(
+                "unexpected error resolving %s %s",
+                key.name,
+                key.type_name,
+            )
+        failure = exc
+    except EXPECTED_ERRORS as exc:
+        failure = exc
+    except Exception as exc:
+        logger.exception("unexpected error resolving %s %s", key.name, key.type_name)
+        failure = exc
+    return _request_failure(query, key, failure, trace)
+
+
+async def handle_message(
+    query: dns.message.Message,
+    *,
+    tcp: bool,
+) -> dns.message.Message:
+    """Resolve a query and return only its response message."""
+    response, _ = await handle_request(query, tcp=tcp)
+    return response
+
+
+async def _udp_reply(
+    sock: trio.socket.SocketType,
+    data: bytes,
+    address: tuple,
+    started: float,
+) -> None:
+    query = None
+    result = None
+    trace = []
+    try:
+        query = dns.message.from_wire(data)
+    except dns.exception.FormError, ValueError:
+        response_wire = formerr_wire(data)
+    else:
+        response, result = await handle_request(query, tcp=False, trace=trace)
+        response_wire = response.wire
+    try:
+        await sock.sendto(response_wire, address)
+        STATE.stats["udp_responses"] += 1
+    except OSError as exc:
+        logger.debug("could not send UDP response to %s: %s", address, exc)
+    access.log(
+        "U53",
+        access.source_ip(address),
+        access.AccessEvent(query, started, result, trace),
+    )
+
+
+async def _udp_loop(sock: trio.socket.SocketType, nursery: trio.Nursery) -> None:
+    while True:
+        started = time.monotonic()
+        data, address = await sock.recvfrom(65535)
+        STATE.stats["udp_queries"] += 1
+        nursery.start_soon(_udp_reply, sock, data, address, started)
+
+
+async def _receive_exactly(stream: trio.abc.Stream, count: int) -> bytes:
+    data = bytearray()
+    while len(data) < count:
+        chunk = await stream.receive_some(count - len(data))
+        if not chunk:
+            raise EOFError
+        data.extend(chunk)
+    return bytes(data)
+
+
+def _peer_address(stream: object) -> access.PeerAddress:
+    current = stream
+    while current is not None:
+        if hasattr(current, "socket"):
+            return current.socket.getpeername()
+        current = getattr(current, "transport_stream", None) or getattr(
+            current,
+            "stream",
+            None,
+        )
+    return None
+
+
+async def _tcp_client(stream: trio.SocketStream, protocol: str = "T53") -> None:
+    async with stream:
+        while True:
+            started = time.monotonic()
+            try:
+                with trio.move_on_after(TCP_IDLE_TIMEOUT):
+                    length = int.from_bytes(await _receive_exactly(stream, 2), "big")
+                    if length == 0:
+                        return
+                    data = await _receive_exactly(stream, length)
+            except EOFError, trio.TooSlowError:
+                return
+            STATE.stats["tcp_queries"] += 1
+            query = None
+            result = None
+            trace = []
+            try:
+                query = dns.message.from_wire(data)
+            except dns.exception.FormError, ValueError:
+                response_wire = formerr_wire(data)
+            else:
+                response, result = await handle_request(query, tcp=True, trace=trace)
+                response_wire = response.wire
+            await stream.send_all(len(response_wire).to_bytes(2, "big") + response_wire)
+            STATE.stats["tcp_responses"] += 1
+            access.log(
+                protocol,
+                access.source_ip(_peer_address(stream)),
+                access.AccessEvent(query, started, result, trace),
+            )
+
+
+def _ssl_context(tls_dir: str | None, *, https: bool = False) -> ssl.SSLContext:
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain(*tls.material(tls_dir))
+    if https:
+        context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+async def _reload_certificates(
+    tls_dir: str,
+    *configurations: doq.QuicConfiguration,
+    https: bool,
+) -> None:
+    while True:
+        await trio.sleep(CERT_RELOAD_INTERVAL)
+        try:
+            STATE.runtime.dot_ssl_context = _ssl_context(tls_dir, https=https)
+            for configuration in configurations:
+                configuration.load_cert_chain(*tls.material(tls_dir))
+        except OSError as exc:
+            logger.warning("could not reload certificates: %s", exc)
+
+
+async def _dot_client(stream: trio.SocketStream) -> None:
+    try:
+        tls_stream = trio.SSLStream(
+            stream,
+            STATE.runtime.dot_ssl_context,
+            server_side=True,
+        )
+        await tls_stream.do_handshake()
+        await _tcp_client(tls_stream, protocol="DoT")
+    except (
+        ssl.SSLError,
+        OSError,
+        trio.BrokenResourceError,
+        trio.ClosedResourceError,
+    ) as exc:
+        logger.debug("DoT client connection failed: %s", exc)
+
+
+async def _https_client(stream: trio.SocketStream) -> None:
+    try:
+        tls_stream = trio.SSLStream(
+            stream,
+            STATE.runtime.dot_ssl_context,
+            server_side=True,
+        )
+        await tls_stream.do_handshake()
+        await doh.handle_connection(
+            tls_stream,
+            b"",
+            peer=_peer_address(stream),
+        )
+    except (
+        ssl.SSLError,
+        OSError,
+        trio.BrokenResourceError,
+        trio.ClosedResourceError,
+    ) as exc:
+        logger.debug("HTTPS client connection failed: %s", exc)
+
+
+class _PrefixedStream:
+    def __init__(self, stream: trio.SocketStream, prefix: bytes) -> None:
+        self.stream = stream
+        self.prefix = bytearray(prefix)
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        await self.aclose()
+
+    async def receive_some(self, max_bytes: int | None = None) -> bytes:
+        if self.prefix:
+            if max_bytes is None:
+                max_bytes = len(self.prefix)
+            data = bytes(self.prefix[:max_bytes])
+            del self.prefix[:max_bytes]
+            return data
+        return await self.stream.receive_some(max_bytes)
+
+    async def send_all(self, data: bytes) -> None:
+        await self.stream.send_all(data)
+
+    async def send_eof(self) -> None:
+        await self.stream.send_eof()
+
+    async def aclose(self) -> None:
+        await self.stream.aclose()
+
+
+async def _port_53_client(stream: trio.SocketStream) -> None:
+    try:
+        prefix = await _receive_exactly(stream, 5)
+    except EOFError, trio.BrokenResourceError, trio.ClosedResourceError:
+        return
+    if prefix in {b"POST ", b"GET /"}:
+        await doh.handle_connection(stream, prefix)
+    else:
+        await _tcp_client(_PrefixedStream(stream, prefix))
+
+
+async def _udp_socket(host: str, port: int) -> trio.socket.SocketType:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = trio.socket.socket(family, socket.SOCK_DGRAM)
+    if family == socket.AF_INET6:
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    await sock.bind((host, port))
+    return sock
+
+
+class BoundListeners(msgspec.Struct):
+    """Sockets and listeners acquired during startup."""
+
+    sockets: list = []
+    tcp: list = []
+    quic: list = []
+
+    async def close(self) -> None:
+        """Close every acquired listener."""
+        for sock in self.sockets:
+            sock.close()
+        for _, listeners in self.tcp:
+            for listener in listeners:
+                await listener.aclose()
+        for _, _, sock in self.quic:
+            sock.close()
+
+
+async def _bind_tcp(host: str, targets: list[tuple]) -> tuple[list, list]:
+    bound = []
+    errors = []
+    for port, handler in targets:
+        try:
+            listeners = await trio.open_tcp_listeners(port, host=host)
+        except OSError as exc:
+            errors.append(f"{host}:{port}/tcp: {exc}")
+        else:
+            bound.append((handler, listeners))
+    return bound, errors
+
+
+async def _bind_udp(
+    host: str,
+    dns_port: int,
+    quic_ports: list[int],
+) -> tuple[list, list, list]:
+    sockets = []
+    quic = []
+    errors = []
+    try:
+        sock = await _udp_socket(host, dns_port)
+    except OSError as exc:
+        errors.append(f"{host}:{dns_port}/udp: {exc}")
+    else:
+        sockets.append(sock)
+    for port in quic_ports:
+        sock = doq.listener_socket(host)
+        try:
+            await sock.bind((host, port))
+        except OSError as exc:
+            errors.append(f"{host}:{port}/udp: {exc}")
+            sock.close()
+        else:
+            quic.append((host, port, sock))
+    return sockets, quic, errors
+
+
+async def _bind_listeners(
+    dns_port: int,
+    encrypted_port: int,
+    https_port: int,
+    *,
+    https: bool,
+) -> BoundListeners:
+    bound = BoundListeners()
+    errors = []
+    for host in LISTEN_ADDRESSES:
+        targets = [(dns_port, _port_53_client), (encrypted_port, _dot_client)]
+        if https:
+            targets.append((https_port, _https_client))
+        tcp, tcp_errors = await _bind_tcp(host, targets)
+        bound.tcp.extend(tcp)
+        errors.extend(tcp_errors)
+        quic_ports = [encrypted_port]
+        if https:
+            quic_ports.append(https_port)
+        sockets, quic, udp_errors = await _bind_udp(host, dns_port, quic_ports)
+        bound.sockets.extend(sockets)
+        bound.quic.extend(quic)
+        errors.extend(udp_errors)
+    if errors:
+        await bound.close()
+        raise ListenError("could not bind listeners:\n" + "\n".join(errors))
+    return bound
+
+
+async def serve(
+    tls_dir: str | None = None,
+    *,
+    https: bool = False,
+    high_ports: bool = False,
+) -> None:
+    """Run all DNS listeners on all interfaces."""
+    offset = 1000 if high_ports else 0
+    dns_port = 53 + offset
+    encrypted_port = 853 + offset
+    https_port = 443 + offset
+    bound = await _bind_listeners(
+        dns_port,
+        encrypted_port,
+        https_port,
+        https=https,
+    )
+    try:
+        async with trio.open_nursery() as nursery:
+            STATE.runtime.nursery = nursery
+            STATE.runtime.dot_ssl_context = _ssl_context(tls_dir, https=https)
+            configuration = doq.make_configuration(tls_dir)
+            configurations = [configuration]
+            if https:
+                https_configuration = doq.make_configuration(tls_dir, https=True)
+                configurations.append(https_configuration)
+            if tls_dir:
+                nursery.start_soon(
+                    partial(
+                        _reload_certificates,
+                        tls_dir,
+                        *configurations,
+                        https=https,
+                    ),
+                )
+            nursery.start_soon(maintenance.run, LISTEN_ADDRESSES)
+            for handler, listeners in bound.tcp:
+                nursery.start_soon(trio.serve_listeners, handler, listeners)
+            for sock in bound.sockets:
+                nursery.start_soon(_udp_loop, sock, nursery)
+            for host, port, sock in bound.quic:
+                selected = (
+                    configuration if port == encrypted_port else https_configuration
+                )
+                nursery.start_soon(doq.serve_listener, host, selected, sock)
+            for host in LISTEN_ADDRESSES:
+                logger.info("listening on %s:%d over DoT", host, encrypted_port)
+                logger.info("listening on %s:%d over DoQ", host, encrypted_port)
+                if https:
+                    logger.info("listening on %s:%d over HTTPS", host, https_port)
+                logger.info("listening on %s:%d over UDP and TCP", host, dns_port)
+            await trio.sleep_forever()
+    finally:
+        await transport.close_encrypted_sessions()
+        await bound.close()
