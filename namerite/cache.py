@@ -282,7 +282,7 @@ def synthesize_cname(
 
 
 def _dname_result(key: QueryKey, policy: CachePolicy) -> ResolutionResult | None:
-    ancestor = key.name.parent()
+    ancestor = key.name if key.name == dns.name.root else key.name.parent()
     while True:
         dname = get_rrset(QueryKey(ancestor, dns.rdatatype.DNAME, key.rdclass), policy)
         if dname is not None:

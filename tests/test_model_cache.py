@@ -203,6 +203,15 @@ def test_cname_dname_chains_and_loops():
     )
 
 
+def test_root_cached_lookup_does_not_request_parent():
+    key = QueryKey(dns.name.root, dns.rdatatype.NS)
+    policy = CachePolicy(allow_stale=False, purpose="client")
+    assert cache.cached_result(key, policy) is None
+    entry = rrset(dns.name.root, "NS", "ns.root.test.")
+    STATE.answers[entry.key] = entry
+    assert cache.cached_result(key, policy).answers == (entry,)
+
+
 def test_cname_query_direct_hit_and_miss():
     policy = CachePolicy(allow_stale=False, purpose="client")
     STATE.answers[QueryKey.make("direct.test", "CNAME")] = rrset(
