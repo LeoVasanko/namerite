@@ -10,6 +10,7 @@ import pytest
 import trio
 
 from namerite import (
+    adblock,
     cache,
     dnssec,
     forward,
@@ -27,6 +28,7 @@ from tests.support import PORT_OVERRIDES
 MUTABLE_MAPS = (
     STATE.answers,
     STATE.delegations,
+    adblock.CONFIG,
     forward.CONFIG,
     STATE.doq_connections,
     STATE.doq_managers,
@@ -48,6 +50,7 @@ LOGGERS = (
     logging.getLogger("quic"),
 )
 MODULES = (
+    adblock,
     cache,
     dnssec,
     forward,

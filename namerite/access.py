@@ -139,7 +139,9 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
     else:
         status = "❌"
     resolution = (
-        "cached"
+        "blocked"
+        if result is not None and result.blocked
+        else "cached"
         if result is not None
         and result.raw is None
         and not result.trace

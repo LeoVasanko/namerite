@@ -13,7 +13,7 @@ import dns.rdatatype
 import tracerite
 import trio
 
-from . import __version__, access, forward, resolver, server, transport
+from . import __version__, access, adblock, forward, resolver, server, transport
 from .model import ResolutionError
 from .state import STATE
 from .wire import DNSSEC, EDNS_PAYLOAD, build_response
@@ -32,10 +32,24 @@ def _parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="recursive upstream (DNS, DoT, DoQ, HTTP, or HTTPS)",
     )
+    parser.add_argument(
+        "--adblock",
+        metavar="SOURCE",
+        action="append",
+        default=argparse.SUPPRESS,
+        help="download a DNS blocklist (hagezi or an HTTP(S) URL)",
+    )
     commands = parser.add_subparsers(dest="command")
     parser.set_defaults(command="serve")
 
     serve = commands.add_parser("serve", help="run the recursive resolver")
+    serve.add_argument(
+        "--adblock",
+        metavar="SOURCE",
+        action="append",
+        default=argparse.SUPPRESS,
+        help="download a DNS blocklist (hagezi or an HTTP(S) URL)",
+    )
     serve.add_argument(
         "-r",
         "--resolver",
@@ -67,6 +81,13 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     resolve = commands.add_parser("resolve", help="resolve one query iteratively")
+    resolve.add_argument(
+        "--adblock",
+        metavar="SOURCE",
+        action="append",
+        default=argparse.SUPPRESS,
+        help="download a DNS blocklist (hagezi or an HTTP(S) URL)",
+    )
     resolve.add_argument(
         "-r",
         "--resolver",
@@ -102,6 +123,7 @@ def _apply_common(args: argparse.Namespace) -> None:
 
 
 async def _resolve(args: argparse.Namespace) -> int:
+    await adblock.load()
     async with trio.open_nursery() as nursery:
         STATE.runtime.nursery = nursery
         try:
@@ -124,6 +146,7 @@ async def _resolve(args: argparse.Namespace) -> int:
 
 
 async def _serve(args: argparse.Namespace) -> int:
+    await adblock.load()
     await server.serve(
         tls_dir=args.cert,
         https=args.https,
@@ -158,6 +181,7 @@ def _contains_keyboard_interrupt(group: BaseExceptionGroup) -> bool:
 def _configure(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     try:
         forward.configure(getattr(args, "resolver", None))
+        adblock.configure(getattr(args, "adblock", None))
     except ValueError as exc:
         parser.error(str(exc))
     if args.command == "serve" and args.https and not args.cert:

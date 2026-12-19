@@ -100,6 +100,26 @@ Every 100 resolution requests, Namerite logs the number of cached items, the
 exponentially decayed cache hit percentage, and inbound and outbound request
 rates per second. Refresh activity is included only when jobs are active.
 
+## Ad blocking
+
+Use `--adblock hagezi` to download HaGeZi's Multi NORMAL list:
+
+```sh
+namerite --adblock hagezi
+```
+
+The shorthand downloads
+`https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/multi.txt`.
+A full HTTP or HTTPS URL can be used instead, and the option can be repeated
+to combine multiple lists:
+
+```sh
+namerite --adblock hagezi --adblock https://example.com/domains.txt
+```
+
+Blocked names and their subdomains return `NXDOMAIN`. Exact domain and
+wildcard entries use hash-table lookups rather than regular expressions.
+
 ## HTTPS and certificates
 
 Use `--cert DIR` to load `fullchain.pem` and `privkey.pem` from a directory.

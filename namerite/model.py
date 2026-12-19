@@ -285,6 +285,7 @@ class ResolutionResult(msgspec.Struct):
     raw: dns.message.Message | None = None
     trace: tuple[UpstreamStep, ...] = ()
     unexpected_error: bool = False
+    blocked: bool = False
 
     def secure_now(self) -> bool:
         """Return whether DNSSEC validation is currently secure."""

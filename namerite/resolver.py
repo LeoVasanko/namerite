@@ -15,7 +15,7 @@ import dns.rdatatype
 import msgspec
 import trio
 
-from . import access, forward, transport
+from . import access, adblock, forward, transport
 from . import dnssec as validation
 from .cache import (
     MAX_ALIASES,
@@ -811,6 +811,13 @@ async def _run_flight(
         flight.event.set()
 
 
+def _adblock_result(key: QueryKey) -> ResolutionResult | None:
+    if not adblock.blocked(key.name):
+        return None
+    STATE.stats["blocked_queries"] += 1
+    return ResolutionResult(key, dns.rcode.NXDOMAIN, blocked=True)
+
+
 async def resolve_query(
     name: str | dns.name.Name,
     rdtype: int | str = dns.rdatatype.A,
@@ -821,9 +828,10 @@ async def resolve_query(
     """Resolve one DNS query iteratively."""
     options = ResolutionOptions() if options is None else options
     key = QueryKey.make(name, rdtype, rdclass)
+    cached = _adblock_result(key)
     use_dnssec = DNSSEC if options.dnssec is None else options.dnssec
     cache_coverage = coverage(key)
-    if not options.force_refresh:
+    if cached is None and not options.force_refresh:
         cached = cached_chain(
             key,
             CachePolicy(
@@ -832,11 +840,11 @@ async def resolve_query(
                 require_validation=use_dnssec,
             ),
         )
-        if cached is not None:
-            _record_resolution(1.0)
-            if options.purpose == "client":
-                _touch_result(cached)
-            return cached
+    if cached is not None:
+        _record_resolution(1.0 - float(cached.blocked))
+        if options.purpose == "client":
+            _touch_result(cached)
+        return cached
     flight_key = FlightKey(key, use_dnssec, options.force_refresh)
     _record_resolution(cache_coverage)
     flight = STATE.inflight.get(flight_key)
@@ -877,6 +885,10 @@ def cached_query(
 ) -> ResolutionResult | None:
     """Return a cached query result when available."""
     key = QueryKey.make(name, rdtype, rdclass)
+    blocked = _adblock_result(key)
+    if blocked is not None:
+        _record_resolution(0.0)
+        return blocked
     result = cached_chain(
         key,
         CachePolicy(
