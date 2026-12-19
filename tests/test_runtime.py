@@ -8,6 +8,7 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import dns.message
@@ -392,6 +393,74 @@ def test_cli_suppresses_quic_info_logs():
     assert quic_logger.level == logging.WARNING
     assert not quic_logger.isEnabledFor(logging.INFO)
     assert quic_logger.isEnabledFor(logging.WARNING)
+
+
+@pytest.mark.trio
+async def test_udp_loop_starts_timer_after_receive(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
+
+    class Sock:
+        calls = 0
+
+        async def recvfrom(self, _size):
+            self.calls += 1
+            if self.calls > 1:
+                raise RuntimeError("stop loop")
+            clock[0] = 100.25
+            return b"query", ("127.0.0.1", 12345)
+
+    tasks = []
+
+    class Nursery:
+        def start_soon(self, *args):
+            tasks.append(args)
+
+    with pytest.raises(RuntimeError, match="stop loop"):
+        await server._udp_loop(Sock(), Nursery())
+    assert tasks[0][0] is server._udp_reply
+    assert tasks[0][-1] == 100.25
+
+
+@pytest.mark.trio
+async def test_tcp_client_starts_timer_after_receive(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
+    calls = 0
+
+    async def receive(*_):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            clock[0] = 100.25
+            return b"\x00\x01"
+        if calls == 2:
+            return b"\x01"
+        raise EOFError
+
+    monkeypatch.setattr(server, "_receive_exactly", receive)
+    events = []
+    monkeypatch.setattr(
+        server.access,
+        "log",
+        lambda protocol, source, event: events.append((protocol, event)),
+    )
+
+    class Stream:
+        socket = SimpleNamespace(getpeername=lambda: ("127.0.0.1", 12345))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def send_all(self, data):
+            pass
+
+    await server._tcp_client(Stream())
+    assert events[0][0] == "T53"
+    assert events[0][1].started == 100.25
 
 
 def test_cli_resolution_serve_and_errors(monkeypatch, capsys):

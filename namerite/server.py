@@ -186,8 +186,8 @@ async def _udp_reply(
 
 async def _udp_loop(sock: trio.socket.SocketType, nursery: trio.Nursery) -> None:
     while True:
-        started = time.monotonic()
         data, address = await sock.recvfrom(65535)
+        started = time.monotonic()
         STATE.stats["udp_queries"] += 1
         nursery.start_soon(_udp_reply, sock, data, address, started)
 
@@ -218,7 +218,6 @@ def _peer_address(stream: object) -> access.PeerAddress:
 async def _tcp_client(stream: trio.SocketStream, protocol: str = "T53") -> None:
     async with stream:
         while True:
-            started = time.monotonic()
             try:
                 with trio.move_on_after(TCP_IDLE_TIMEOUT):
                     length = int.from_bytes(await _receive_exactly(stream, 2), "big")
@@ -227,6 +226,7 @@ async def _tcp_client(stream: trio.SocketStream, protocol: str = "T53") -> None:
                     data = await _receive_exactly(stream, length)
             except EOFError, trio.TooSlowError:
                 return
+            started = time.monotonic()
             STATE.stats["tcp_queries"] += 1
             query = None
             result = None
