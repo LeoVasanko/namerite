@@ -27,6 +27,7 @@ from .model import (
     UpstreamError,
     UpstreamStep,
 )
+from .state import STATE
 from .wire import collect_rrsets, make_upstream_query, valid_response
 
 FORWARD_TIMEOUT = 4.0
@@ -176,6 +177,7 @@ async def _endpoint(
 ) -> dns.message.Message:
     timeout = min(FORWARD_TIMEOUT, context.remaining())
     if upstream.protocol == "udp":
+        STATE.stats["upstream_udp_queries"] += 1
         response = await dns.asyncquery.udp(
             query,
             address,
@@ -184,6 +186,7 @@ async def _endpoint(
             one_rr_per_rrset=True,
         )
         if response.flags & dns.flags.TC:
+            STATE.stats["upstream_tcp_queries"] += 1
             response = await dns.asyncquery.tcp(
                 query,
                 address,
@@ -192,6 +195,7 @@ async def _endpoint(
                 one_rr_per_rrset=True,
             )
     elif upstream.protocol == "dot":
+        STATE.stats["upstream_dot_queries"] += 1
         response = await dns.asyncquery.tls(
             query,
             address,
@@ -202,6 +206,7 @@ async def _endpoint(
             verify=False,
         )
     elif upstream.protocol == "doq":
+        STATE.stats["upstream_doq_queries"] += 1
         response = await dns.asyncquery.quic(
             query,
             address,
@@ -216,6 +221,7 @@ async def _endpoint(
             verify=False,
         )
     elif upstream.protocol == "https":
+        STATE.stats["upstream_doh_queries"] += 1
         host = f"[{upstream.host}]" if ":" in upstream.host else upstream.host
         url = f"https://{host}:{upstream.port}{upstream.path}"
         response = await dns.asyncquery.https(
@@ -228,6 +234,7 @@ async def _endpoint(
             verify=False,
         )
     else:
+        STATE.stats["upstream_doh_queries"] += 1
         response = await trio.to_thread.run_sync(
             _http_sync,
             query,

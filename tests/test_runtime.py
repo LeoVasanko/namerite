@@ -386,7 +386,7 @@ async def test_maintenance_scan_and_prime_retries(monkeypatch):
     assert calls == 2
 
 
-def test_cache_statistics_log(caplog):
+def test_cache_statistics_log(monkeypatch, caplog):
     for name in ("one.test", "two.test"):
         entry = rrset(name, "A", "192.0.2.1")
         STATE.answers[entry.key] = entry
@@ -397,13 +397,37 @@ def test_cache_statistics_log(caplog):
     STATE.delegations[dns.name.from_text("child.test.")] = delegation(
         dns.name.from_text("child.test.")
     )
+    STATE.started = 100
     STATE.cache_hit_rate = 0.75
+    STATE.stats.update(
+        resolution_queries=100,
+        upstream_udp_queries=5,
+        upstream_tcp_queries=1,
+        upstream_dot_queries=2,
+        upstream_doq_queries=1,
+        upstream_doh_queries=1,
+    )
     STATE.refreshing.add(RefreshTag("answer", key))
     caplog.set_level(logging.INFO, logger="namerite.access")
+    monkeypatch.setattr(access.time, "monotonic", lambda: 105)
 
     access.log_cache_stats()
 
-    assert caplog.records[-1].message == "📊 cache items=6 hits=0.750 refreshing=1"
+    assert caplog.records[-1].message == (
+        "📊 6 items cached, 75% requests hit, in 20.0/s out 2.0/s, 1 refreshing"
+    )
+    STATE.stats["resolution_queries"] = 200
+    STATE.stats["upstream_udp_queries"] = 10
+    STATE.stats["upstream_tcp_queries"] = 2
+    STATE.stats["upstream_dot_queries"] = 4
+    STATE.stats["upstream_doq_queries"] = 2
+    STATE.stats["upstream_doh_queries"] = 2
+    STATE.refreshing.clear()
+    monkeypatch.setattr(access.time, "monotonic", lambda: 110)
+    access.log_cache_stats()
+    assert caplog.records[-1].message == (
+        "📊 6 items cached, 75% requests hit, in 20.0/s out 2.0/s"
+    )
 
 
 def test_cli_suppresses_quic_info_logs():

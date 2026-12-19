@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import time
 
 import dns.asyncquery
 import dns.quic
@@ -66,6 +67,10 @@ def isolate_runtime(monkeypatch, tmp_path):
     saved_refreshing = STATE.refreshing.copy()
     saved_cursor = STATE.refresh_cursor
     saved_hit_rate = STATE.cache_hit_rate
+    saved_started = STATE.started
+    saved_stats_at = STATE.cache_stats_at
+    saved_stats_resolutions = STATE.cache_stats_resolutions
+    saved_stats_upstream = STATE.cache_stats_upstream
     saved_runtime = copy.copy(STATE.runtime)
     saved_stats = STATE.stats.copy()
     saved_constants = {
@@ -83,6 +88,10 @@ def isolate_runtime(monkeypatch, tmp_path):
     STATE.refreshing.clear()
     STATE.refresh_cursor = 0
     STATE.cache_hit_rate = 1.0
+    STATE.started = time.monotonic()
+    STATE.cache_stats_at = 0.0
+    STATE.cache_stats_resolutions = 0
+    STATE.cache_stats_upstream = 0
     STATE.runtime = Runtime()
     STATE.stats.clear()
     original_open_tcp_stream = trio.open_tcp_stream
@@ -130,6 +139,10 @@ def isolate_runtime(monkeypatch, tmp_path):
     STATE.refreshing.update(saved_refreshing)
     STATE.refresh_cursor = saved_cursor
     STATE.cache_hit_rate = saved_hit_rate
+    STATE.started = saved_started
+    STATE.cache_stats_at = saved_stats_at
+    STATE.cache_stats_resolutions = saved_stats_resolutions
+    STATE.cache_stats_upstream = saved_stats_upstream
     STATE.runtime = saved_runtime
     STATE.stats.clear()
     STATE.stats.update(saved_stats)

@@ -146,6 +146,15 @@ async def test_multiple_upstreams_health_backoff(monkeypatch):
 
 
 @pytest.mark.trio
+async def test_all_upstreams_backing_off():
+    upstream = forward.Upstream("udp", "192.0.2.1", 53)
+    forward.configure(upstream.host)
+    forward.CONFIG.setdefault("health", {})[upstream] = (1, time.monotonic() + 60)
+    with pytest.raises(UpstreamError, match="backing off"):
+        await forward.query(QueryKey.make("example.test", "A"), resolution_context())
+
+
+@pytest.mark.trio
 @pytest.mark.parametrize("kind", ["udp", "dot", "doq", "http", "https"])
 async def test_forward_protocols(kind, monkeypatch):
     async with runtime() as nursery:
@@ -184,6 +193,14 @@ async def test_forward_protocols(kind, monkeypatch):
                 None,
             ),
         )
+        counter = {
+            "udp": "upstream_udp_queries",
+            "dot": "upstream_dot_queries",
+            "doq": "upstream_doq_queries",
+            "http": "upstream_doh_queries",
+            "https": "upstream_doh_queries",
+        }[kind]
+        assert STATE.stats[counter] > 0
 
 
 @pytest.mark.trio
@@ -332,6 +349,7 @@ async def test_forward_response_validation(monkeypatch):
     response.set_rcode(dns.rcode.SERVFAIL)
     with pytest.raises(UpstreamError, match="SERVFAIL"):
         await forward._endpoint(query, upstream, "127.0.0.1", resolution_context())
+    assert STATE.stats["upstream_udp_queries"] == 2
 
 
 @pytest.mark.trio
@@ -348,3 +366,5 @@ async def test_forward_tcp_truncation(monkeypatch):
     upstream = forward.Upstream("udp", "127.0.0.1", 53)
     result = await forward._endpoint(query, upstream, "127.0.0.1", resolution_context())
     assert result is response
+    assert STATE.stats["upstream_udp_queries"] == 1
+    assert STATE.stats["upstream_tcp_queries"] == 1

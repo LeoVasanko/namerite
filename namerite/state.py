@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from typing import TYPE_CHECKING
 
@@ -55,6 +56,7 @@ class ResolverState(msgspec.Struct):
     """All mutable process-wide resolver state."""
 
     runtime: Runtime
+    started: float
     answers: dict[QueryKey, RRsetData] = {}
     delegations: dict[dns.name.Name, Delegation] = {}
     nxdomain: dict[NegativeKey, NegativeEntry] = {}
@@ -69,6 +71,9 @@ class ResolverState(msgspec.Struct):
     refresh_failures: dict[RefreshTag, int] = {}
     refresh_cursor: int = 0
     cache_hit_rate: float = 1.0
+    cache_stats_at: float = 0.0
+    cache_stats_resolutions: int = 0
+    cache_stats_upstream: int = 0
     doq_connections: dict[PeerKey, Peer] = {}
     doq_managers: dict[str, DoqSession] = {}
     stats: Counter[str] = Counter()
@@ -76,5 +81,6 @@ class ResolverState(msgspec.Struct):
 
 STATE = ResolverState(
     runtime=Runtime(),
+    started=time.monotonic(),
     trust_anchors={dns.name.root: ROOT_TRUST_ANCHORS},
 )

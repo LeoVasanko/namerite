@@ -76,6 +76,24 @@ def discard(query: dns.message.Message, idle: float) -> None:
 
 def log_cache_stats() -> None:
     """Write one cache statistics entry."""
+    now = time.monotonic()
+    upstream = sum(
+        STATE.stats[key]
+        for key in (
+            "upstream_udp_queries",
+            "upstream_tcp_queries",
+            "upstream_dot_queries",
+            "upstream_doq_queries",
+            "upstream_doh_queries",
+        )
+    )
+    queries = STATE.stats["resolution_queries"]
+    elapsed = max(0.001, now - (STATE.cache_stats_at or STATE.started))
+    inbound = (queries - STATE.cache_stats_resolutions) / elapsed
+    outbound = (upstream - STATE.cache_stats_upstream) / elapsed
+    STATE.cache_stats_at = now
+    STATE.cache_stats_resolutions = queries
+    STATE.cache_stats_upstream = upstream
     items = sum(
         len(entries)
         for entries in (
@@ -85,12 +103,13 @@ def log_cache_stats() -> None:
             STATE.delegations,
         )
     )
-    logger.info(
-        "📊 cache items=%d hits=%.3f refreshing=%d",
-        items,
-        STATE.cache_hit_rate,
-        len(STATE.refreshing),
+    message = (
+        f"📊 {items} items cached, {100 * STATE.cache_hit_rate:.0f}% requests hit, "
+        f"in {inbound:.1f}/s out {outbound:.1f}/s"
     )
+    if STATE.refreshing:
+        message += f", {len(STATE.refreshing)} refreshing"
+    logger.info(message)
 
 
 def log(protocol: str, source: str | None, event: AccessEvent) -> None:
