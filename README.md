@@ -51,6 +51,55 @@ To install the command permanently, run:
 uv tool install namerite
 ```
 
+## Recursive upstream
+
+Use `-r` or `--resolver` to try a recursive upstream before iterative
+resolution. If it cannot be reached or returns an error, Namerite falls back
+to iterative resolution:
+
+```sh
+namerite -r 1.1.1.1
+namerite -r dot://1.1.1.1
+namerite -r doq://1.1.1.1
+namerite -r https://cloudflare-dns.com/dns-query
+```
+
+Plain hostnames and IP addresses use DNS on port 53. `dot://` and `doq://`
+default to port 853. HTTPS defaults to port 443 and `/dns-query`; a host and
+path without a scheme are also accepted:
+
+```sh
+namerite -r cloudflare-dns.com/dns-query
+```
+
+Use HTTP for a plaintext DoH listener on another Namerite instance:
+
+```sh
+namerite -r http://127.0.0.1:1053/dns-query
+```
+
+Repeat `-r` to configure multiple upstreams. They are tried in order, and
+failing upstreams back off temporarily before being tried again:
+
+```sh
+namerite -r 1.1.1.1 -r 9.9.9.9
+```
+
+A missing HTTP or HTTPS path defaults to `/dns-query`. An explicit trailing
+slash is preserved as the root path.
+
+The option also works with one-shot resolution:
+
+```sh
+namerite resolve -r 1.1.1.1 example.com
+```
+
+TLS certificates are not verified for upstream connections.
+
+Every 100 resolution requests, Namerite logs the number of cached items, the
+exponentially decayed cache hit percentage, and inbound and outbound request
+rates per second. Refresh activity is included only when jobs are active.
+
 ## HTTPS and certificates
 
 Use `--cert DIR` to load `fullchain.pem` and `privkey.pem` from a directory.
