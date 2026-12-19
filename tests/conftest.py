@@ -42,6 +42,7 @@ LOGGERS = (
     logging.getLogger("namerite.resolver"),
     logging.getLogger("namerite.server"),
     logging.getLogger("namerite.maintenance"),
+    logging.getLogger("quic"),
 )
 MODULES = (
     cache,

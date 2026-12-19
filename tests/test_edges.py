@@ -459,7 +459,7 @@ async def test_maintenance_refresh_callbacks_root_scan_and_run(monkeypatch):
     )
     cold = rrset(key.name, "A", "192.0.2.1")
     cold.last_used = 0
-    assert not maintenance._schedule(("cold", key), cold, lambda: None, query)
+    assert not maintenance._schedule(RefreshTag("cold", key), cold, lambda: None, query)
     async with runtime():
         root = delegation(ttl=1)
         root.refresh_at = 0

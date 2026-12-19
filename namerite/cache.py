@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import time
 
 import dns.flags
@@ -19,14 +20,17 @@ from .model import (
     Purpose,
     QueryKey,
     RecordSource,
+    RefreshTag,
     ResolutionResult,
     RRsetData,
     canonical_name,
+    refresh_delay,
 )
 from .roots import ROOT_HINT_DELEGATION
 from .state import STATE
 
-MAX_STALE_AGE = 86_400.0
+MAX_STALE_AGE = 7 * 24 * 3600.0
+MAX_CACHE_ENTRIES = 100_000
 MAX_NEGATIVE_TTL = 3600
 MAX_ALIASES = 16
 
@@ -37,6 +41,37 @@ class CachePolicy(msgspec.Struct, frozen=True):
     allow_stale: bool
     purpose: Purpose
     require_validation: bool = False
+
+
+def enforce_limit() -> None:
+    """Remove the oldest entries when the combined cache exceeds its limit."""
+    mappings = (
+        ("answer", STATE.answers),
+        ("nxdomain", STATE.nxdomain),
+        ("nodata", STATE.nodata),
+        ("delegation", STATE.delegations),
+    )
+    excess = sum(len(mapping) for _, mapping in mappings) - MAX_CACHE_ENTRIES
+    if excess <= 0:
+        return
+    candidates = (
+        (kind, key, entry, mapping)
+        for kind, mapping in mappings
+        for key, entry in mapping.items()
+        if (kind != "delegation" or key != dns.name.root)
+        and RefreshTag(kind, key) not in STATE.refreshing
+    )
+    oldest = heapq.nsmallest(
+        excess,
+        candidates,
+        key=lambda candidate: candidate[2].last_used or candidate[2].received_at,
+    )
+    for kind, key, _, mapping in oldest:
+        mapping.pop(key)
+        tag = RefreshTag(kind, key)
+        STATE.refresh_backoff.pop(tag, None)
+        STATE.refresh_failures.pop(tag, None)
+        STATE.stats["cache_evictions"] += 1
 
 
 def _stale_allowed(entry: RRsetData | NegativeEntry, now: float) -> bool:
@@ -139,7 +174,7 @@ def _negative_entry(
         ttl=ttl,
         received_at=now,
         expires_at=now + ttl,
-        refresh_at=now + max(0.0, ttl - min(60.0, ttl * 0.1)),
+        refresh_at=now + refresh_delay(ttl),
         last_used=0.0,
     )
     last_used = _last_used(purpose, existing, now)

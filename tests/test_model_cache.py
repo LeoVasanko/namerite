@@ -13,8 +13,10 @@ from namerite.cache import CachePolicy
 from namerite.anchors import ROOT_TRUST_ANCHORS
 from namerite.errors import expected_error_group
 from namerite.model import (
+    MIN_REFRESH_INTERVAL,
     NegativeEntry,
     QueryKey,
+    RefreshTag,
     ResolutionContext,
     ResolutionError,
     ResolutionLimitError,
@@ -47,7 +49,8 @@ def test_query_key_and_rrset_lifecycle():
     )
     assert entry.ttl == 5
     assert entry.expires_at - entry.received_at == 5
-    assert entry.refresh_at < entry.expires_at
+    assert entry.refresh_at - entry.received_at == pytest.approx(MIN_REFRESH_INTERVAL)
+    assert entry.refresh_at > entry.expires_at
     assert entry.fresh(entry.received_at)
     assert entry.to_rrset(entry.received_at).ttl == 5
     entry.expires_at = entry.received_at - 1
@@ -61,6 +64,7 @@ def test_query_key_and_rrset_lifecycle():
         source="test",
     )
     assert capped.ttl == 7 * 24 * 3600
+    assert capped.refresh_at == pytest.approx(capped.expires_at - 60)
 
 
 def test_cache_credibility_stale_and_hotness():
@@ -116,6 +120,7 @@ def test_negative_cache_and_invalidation():
     authority = soa("example.test.")
     nodata = cache.store_nodata(key, authority, "client")
     assert nodata is not None
+    assert nodata.refresh_at - nodata.received_at == pytest.approx(MIN_REFRESH_INTERVAL)
     assert not answer.usable
     result = cache.cached_result(key, CachePolicy(allow_stale=False, purpose="client"))
     assert result.rcode == dns.rcode.NOERROR
@@ -313,3 +318,32 @@ def test_cache_remaining_edge_paths():
     loop = rrset("loop.test", "CNAME", "loop.test.")
     STATE.answers[loop.key] = loop
     assert cache.cached_chain(QueryKey.make("loop.test", "A"), policy) is None
+
+
+def test_cache_limit_evicts_oldest_available_entries():
+    cache.MAX_CACHE_ENTRIES = 3
+    root = delegation()
+    STATE.delegations[root.zone] = root
+    pinned = rrset("pinned.test", "A", "192.0.2.1")
+    pinned.received_at = 50
+    old = rrset("old.test", "A", "192.0.2.2")
+    old.received_at = 100
+    recent = rrset("recent.test", "A", "192.0.2.3")
+    recent.received_at = 200
+    for entry in (pinned, old, recent):
+        STATE.answers[entry.key] = entry
+    STATE.refreshing.add(RefreshTag("answer", pinned.key))
+    old_tag = RefreshTag("answer", old.key)
+    STATE.refresh_backoff[old_tag] = 123
+    STATE.refresh_failures[old_tag] = 2
+
+    cache.enforce_limit()
+
+    assert old.key not in STATE.answers
+    assert pinned.key in STATE.answers
+    assert recent.key in STATE.answers
+    assert root.zone in STATE.delegations
+    assert old_tag not in STATE.refresh_backoff
+    assert old_tag not in STATE.refresh_failures
+    assert STATE.stats["cache_evictions"] == 1
+    cache.enforce_limit()

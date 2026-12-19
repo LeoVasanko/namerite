@@ -112,6 +112,9 @@ def test_maintenance_readiness_and_entries(monkeypatch):
     STATE.refresh_backoff.clear()
     entry.last_used = now - maintenance.RECENTLY_USED_WINDOW - 1
     assert not maintenance._ready(tag, entry, now)
+    entry.last_used = 0
+    entry.received_at = now
+    assert maintenance._recent(entry, now)
     key = entry.key
     STATE.answers[key] = entry
     STATE.nxdomain[NegativeKey(key.name, key.rdclass)] = cache.store_nxdomain(
@@ -158,7 +161,9 @@ def test_maintenance_discards_refresh_due_unused_entry(monkeypatch, caplog, ever
     trash_messages = [
         record.message for record in caplog.records if record.message.startswith("🗑️")
     ]
-    assert trash_messages == ["🗑️  A example.test. unused 942s"]
+    assert trash_messages == [
+        f"🗑️  A example.test. unused {int(maintenance.RECENTLY_USED_WINDOW) + 42}s"
+    ]
 
 
 @pytest.mark.trio
@@ -173,6 +178,7 @@ async def test_refresh_success_expected_and_unexpected(caplog):
         entry = rrset(key.name, "A", "192.0.2.1")
         entry.last_used = time.monotonic()
         entry.refresh_at = 0
+        STATE.answers[key] = entry
 
         async def refresh():
             STATE.answers[key] = rrset(key.name, "A", "192.0.2.2", ttl=300)
@@ -220,6 +226,124 @@ async def test_refresh_success_expected_and_unexpected(caplog):
     assert all("0.0.0.0" not in message for message in refresh_messages)
 
 
+def test_refresh_used_without_runtime():
+    assert not maintenance.refresh_used(QueryKey.make("example.test", "A"))
+
+
+@pytest.mark.trio
+async def test_refresh_used_variants(monkeypatch):
+    key = QueryKey.make("example.test", "A")
+    result = ResolutionResult(key, dns.rcode.NOERROR, raw=dns.message.Message())
+    monkeypatch.setattr(maintenance, "_refresh_answer", AsyncMock(return_value=result))
+    monkeypatch.setattr(
+        maintenance, "_refresh_nxdomain", AsyncMock(return_value=result)
+    )
+    async with runtime():
+        STATE.answers[key] = rrset(key.name, "A", "192.0.2.1")
+        assert maintenance.refresh_used(key)
+        assert not maintenance.refresh_used(key)
+        await trio.testing.wait_all_tasks_blocked()
+        assert not STATE.refreshing
+
+        nodata_key = QueryKey.make("nodata.test", "A")
+        cache.store_nodata(nodata_key, soa("test."), "client")
+        assert maintenance.refresh_used(nodata_key)
+        await trio.testing.wait_all_tasks_blocked()
+
+        nx_key = QueryKey.make("nx.test", "A")
+        cache.store_nxdomain(nx_key.name, nx_key.rdtype, soa("test."), "client")
+        assert maintenance.refresh_used(nx_key)
+        await trio.testing.wait_all_tasks_blocked()
+
+        for index in range(maintenance.REFRESH_CONCURRENCY):
+            STATE.refreshing.add(RefreshTag("busy", index))
+        assert not maintenance.refresh_used(QueryKey.make("busy.test", "A"))
+
+
+@pytest.mark.trio
+async def test_slow_refreshes_are_bounded_and_nonblocking(monkeypatch):
+    maintenance.REFRESH_CONCURRENCY = 2
+    key = QueryKey.make("example.test", "A")
+    result = ResolutionResult(key, dns.rcode.NOERROR, raw=dns.message.Message())
+    gate = trio.Event()
+    calls = 0
+
+    async def refresh(*_):
+        nonlocal calls
+        calls += 1
+        await gate.wait()
+        return result
+
+    entries = []
+    for index in range(3):
+        entry = rrset(f"host{index}.test", "A", "192.0.2.1")
+        entry.last_used = time.monotonic()
+        entry.refresh_at = 0
+        STATE.answers[entry.key] = entry
+        entries.append(entry)
+
+    monkeypatch.setattr(maintenance, "_refresh_answer", refresh)
+    async with runtime():
+        maintenance._scan()
+        await trio.testing.wait_all_tasks_blocked()
+        assert calls == 2
+        assert len(STATE.refreshing) == 2
+        maintenance._scan()
+        assert calls == 2
+        gate.set()
+        await trio.testing.wait_all_tasks_blocked()
+        assert not STATE.refreshing
+        for entry in entries[:2]:
+            entry.refresh_at = time.monotonic() + 3600
+        maintenance._scan()
+        await trio.testing.wait_all_tasks_blocked()
+        assert calls == 3
+
+
+@pytest.mark.trio
+async def test_maintenance_run_batches_snapshot(monkeypatch):
+    for index in range(3):
+        entry = rrset(f"host{index}.test", "A", "192.0.2.1")
+        STATE.answers[entry.key] = entry
+    STATE.delegations[dns.name.root] = delegation()
+    scheduled = []
+    maintenance.SCAN_BATCH_SIZE = 2
+    monkeypatch.setattr(
+        maintenance, "_schedule", lambda tag, *args: scheduled.append(tag) or True
+    )
+    original_entries = maintenance._entries
+    builds = 0
+
+    def entries():
+        nonlocal builds
+        builds += 1
+        return original_entries()
+
+    sleeps = []
+
+    async def pause(delay):
+        sleeps.append(delay)
+        if len(sleeps) == 2:
+            raise RuntimeError("stop maintenance")
+
+    monkeypatch.setattr(maintenance, "_entries", entries)
+    monkeypatch.setattr(maintenance.trio, "sleep", pause)
+    async with runtime():
+        with pytest.raises(RuntimeError, match="stop maintenance"):
+            await maintenance.run()
+    assert builds == 1
+    assert len(scheduled) == 3
+    assert sleeps == [maintenance._scan_delay(3)] * 2
+
+
+def test_maintenance_scan_delay_adapts_to_cache_size():
+    assert maintenance._scan_delay(0) == maintenance.MAX_SCAN_INTERVAL
+    assert maintenance._scan_delay(100) == maintenance.MAX_SCAN_INTERVAL
+    assert maintenance._scan_delay(2_000) == maintenance.MAX_SCAN_INTERVAL
+    assert maintenance._scan_delay(100_000) == pytest.approx(0.025)
+    assert maintenance._scan_delay(10_000_000) == maintenance.MIN_SCAN_INTERVAL
+
+
 @pytest.mark.trio
 async def test_maintenance_scan_and_prime_retries(monkeypatch):
     now = time.monotonic()
@@ -229,6 +353,7 @@ async def test_maintenance_scan_and_prime_retries(monkeypatch):
         entry.refresh_at = 0
         STATE.answers[entry.key] = entry
     scheduled = []
+    maintenance.SCAN_BATCH_SIZE = 4
     monkeypatch.setattr(
         maintenance, "_schedule", lambda tag, *args: scheduled.append(tag) or True
     )
@@ -236,6 +361,10 @@ async def test_maintenance_scan_and_prime_retries(monkeypatch):
     maintenance._scan()
     assert len(scheduled) == 8
     assert STATE.refresh_cursor == 8
+    maintenance._scan()
+    maintenance._scan()
+    assert len(scheduled) == 14
+    assert STATE.refresh_cursor == 4
     calls = 0
 
     async def prime():
@@ -254,6 +383,15 @@ async def test_maintenance_scan_and_prime_retries(monkeypatch):
     STATE.delegations[dns.name.root] = delegation(ttl=-1)
     await maintenance._prime_root_with_retries()
     assert calls == 2
+
+
+def test_cli_suppresses_quic_info_logs():
+    args = cli._parser().parse_args(["serve"])
+    cli._apply_common(args)
+    quic_logger = logging.getLogger("quic")
+    assert quic_logger.level == logging.WARNING
+    assert not quic_logger.isEnabledFor(logging.INFO)
+    assert quic_logger.isEnabledFor(logging.WARNING)
 
 
 def test_cli_resolution_serve_and_errors(monkeypatch, capsys):

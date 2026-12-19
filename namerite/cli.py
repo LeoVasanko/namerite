@@ -63,6 +63,7 @@ def _apply_common(args: argparse.Namespace) -> None:
         level=getattr(logging, args.log_level),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    logging.getLogger("quic").setLevel(logging.WARNING)
     access.logger.propagate = False
     access.logger.setLevel(logging.INFO)
     if not access.logger.handlers:

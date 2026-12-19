@@ -50,6 +50,7 @@ from .model import (
     UpstreamError,
     canonical_name,
     error_with_trace,
+    refresh_delay,
 )
 from .roots import ROOT_HINT_DELEGATION
 from .state import STATE
@@ -150,7 +151,7 @@ def _delegation_from_ns(
         ttl,
         now,
         now + ttl,
-        now + max(0.0, ttl - min(60.0, ttl * 0.1)),
+        now + refresh_delay(ttl),
         0.0,
         source,
     )
@@ -775,6 +776,19 @@ async def resolve_query(
     options = ResolutionOptions() if options is None else options
     key = QueryKey.make(name, rdtype, rdclass)
     use_dnssec = DNSSEC if options.dnssec is None else options.dnssec
+    if not options.force_refresh:
+        cached = cached_chain(
+            key,
+            CachePolicy(
+                allow_stale=options.purpose == "client",
+                purpose=options.purpose,
+                require_validation=use_dnssec,
+            ),
+        )
+        if cached is not None:
+            if options.purpose == "client":
+                _touch_result(cached)
+            return cached
     flight_key = FlightKey(key, use_dnssec, options.force_refresh)
     flight = STATE.inflight.get(flight_key)
     if flight is None:

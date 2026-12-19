@@ -12,7 +12,7 @@ import dns.rcode
 import dns.rdatatype
 import trio
 
-from . import access, random, resolver
+from . import access, cache, random, resolver
 from .errors import EXPECTED_ERRORS, expected_error_group
 from .model import (
     NegativeKey,
@@ -33,13 +33,16 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-RECENTLY_USED_WINDOW = 900.0
+RECENTLY_USED_WINDOW = 7 * 24 * 3600.0
 REFRESH_CONCURRENCY = 4
-MAINTENANCE_INTERVAL = 1.0
+MIN_SCAN_INTERVAL = 0.01
+MAX_SCAN_INTERVAL = 1.0
+SCAN_TARGET_SECONDS = 5.0
+SCAN_BATCH_SIZE = 500
 
 
 def _recent(entry: RefreshEntry, now: float) -> bool:
-    return entry.last_used >= now - RECENTLY_USED_WINDOW
+    return (entry.last_used or entry.received_at) >= now - RECENTLY_USED_WINDOW
 
 
 def _ready(tag: RefreshTag, entry: RefreshEntry, now: float) -> bool:
@@ -85,6 +88,9 @@ def _schedule(
     *args: object,
 ) -> bool:
     now = time.monotonic()
+    entries = _cache_for(tag.kind)
+    if entries is None or entries.get(tag.key) is not entry:
+        return False
     if (
         tag not in STATE.refreshing
         and entry.usable
@@ -205,6 +211,32 @@ async def _refresh_nxdomain(key: NegativeKey) -> ResolutionResult:
     )
 
 
+def refresh_used(key: QueryKey) -> bool:
+    """Schedule a non-blocking refresh after an expired cache hit."""
+    tag = RefreshTag("answer", key)
+    callback = _refresh_answer
+    args = (key,)
+    if key in STATE.nodata:
+        tag = RefreshTag("nodata", key)
+    else:
+        nx_key = NegativeKey(key.name, key.rdclass)
+        if nx_key in STATE.nxdomain:
+            tag = RefreshTag("nxdomain", nx_key)
+            callback = _refresh_nxdomain
+            args = (nx_key,)
+    nursery = STATE.runtime.nursery
+    if (
+        nursery is None
+        or tag in STATE.refreshing
+        or len(STATE.refreshing) >= REFRESH_CONCURRENCY
+    ):
+        return False
+    query = dns.message.make_query(key.name, key.rdtype, key.rdclass)
+    STATE.refreshing.add(tag)
+    nursery.start_soon(_run_refresh, tag, callback, query, *args)
+    return True
+
+
 async def _prime_root_with_retries() -> None:
     while True:
         current = STATE.delegations.get(dns.name.root)
@@ -219,6 +251,7 @@ async def _prime_root_with_retries() -> None:
 
 
 def _entries() -> list[tuple]:
+    cache.enforce_limit()
     entries = []
     for key, entry in list(STATE.answers.items()):
         entries.append(
@@ -265,7 +298,7 @@ def _entries() -> list[tuple]:
     return entries
 
 
-def _scan() -> None:
+def _scan(entries: list[tuple] | None = None) -> None:
     now = time.monotonic()
     root = STATE.delegations.get(dns.name.root)
     if root is not None and root.refresh_at <= now:
@@ -282,21 +315,41 @@ def _scan() -> None:
                 resolver.prime_root,
                 dns.message.make_query(dns.name.root, dns.rdatatype.NS),
             )
-    entries = _entries()
+    if entries is None:
+        entries = _entries()
     if not entries:
         STATE.refresh_cursor = 0
         return
-    start = STATE.refresh_cursor % len(entries)
-    count = min(REFRESH_CONCURRENCY, len(entries))
-    STATE.refresh_cursor = (start + count) % len(entries)
-    for index in range(count):
-        tag, entry, callback, query, args = entries[(start + index) % len(entries)]
+    start = STATE.refresh_cursor
+    if start >= len(entries):
+        start = 0
+    count = min(SCAN_BATCH_SIZE, len(entries) - start)
+    STATE.refresh_cursor = start + count
+    for tag, entry, callback, query, args in entries[start : start + count]:
         _schedule(tag, entry, callback, query, *args)
+
+
+def _scan_delay(entry_count: int) -> float:
+    if entry_count <= SCAN_BATCH_SIZE:
+        return MAX_SCAN_INTERVAL
+    return min(
+        MAX_SCAN_INTERVAL,
+        max(
+            MIN_SCAN_INTERVAL,
+            SCAN_TARGET_SECONDS * SCAN_BATCH_SIZE / entry_count,
+        ),
+    )
 
 
 async def run() -> None:
     """Run background refresh tasks."""
     STATE.runtime.nursery.start_soon(_prime_root_with_retries)
     while True:
-        _scan()
-        await trio.sleep(MAINTENANCE_INTERVAL)
+        entries = _entries()
+        STATE.refresh_cursor = 0
+        while True:
+            _scan(entries)
+            if STATE.refresh_cursor >= len(entries):
+                break
+            await trio.sleep(_scan_delay(len(entries)))
+        await trio.sleep(_scan_delay(len(entries)))

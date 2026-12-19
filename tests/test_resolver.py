@@ -18,6 +18,7 @@ from namerite.model import (
     QueryKey,
     ResolutionError,
     ResolutionLimitError,
+    ResolutionOptions,
     ResolutionTimeoutError,
     UnexpectedResolutionError,
     UpstreamError,
@@ -41,6 +42,55 @@ def prepare(authority):
     fast_resolution()
     STATE.delegations[dns.name.root] = delegation()
     use_udp_only()
+
+
+@pytest.mark.trio
+async def test_cached_hit_skips_flight_scheduling():
+    resolver.DNSSEC = False
+    entry = rrset("cached.test", "A", "192.0.2.1")
+    STATE.answers[entry.key] = entry
+
+    class NoTasks:
+        def start_soon(self, *args):
+            raise AssertionError("cached hit scheduled a flight")
+
+    STATE.runtime.nursery = NoTasks()
+    result = await resolver.resolve_query("cached.test", "A")
+    assert result.answers == (entry,)
+    assert entry.last_used > 0
+    last_used = entry.last_used
+    internal = await resolver.resolve_query(
+        "cached.test", "A", options=ResolutionOptions(purpose="internal", dnssec=False)
+    )
+    assert internal.answers == (entry,)
+    assert entry.last_used == last_used
+    direct = await resolver._resolve(entry.key, resolution_context())
+    assert direct.answers == (entry,)
+
+
+@pytest.mark.trio
+async def test_force_refresh_bypasses_cached_fast_path(monkeypatch):
+    key = QueryKey.make("cached.test", "A")
+    STATE.answers[key] = rrset(key.name, "A", "192.0.2.1")
+    refreshed = resolver.ResolutionResult(
+        key,
+        dns.rcode.NOERROR,
+        answers=(rrset(key.name, "A", "192.0.2.2"),),
+        raw=dns.message.Message(),
+    )
+
+    async def iterate(*args):
+        return refreshed
+
+    monkeypatch.setattr(resolver, "_iterate", iterate)
+    async with runtime():
+        result = await resolver.resolve_query(
+            key.name,
+            key.rdtype,
+            options=ResolutionOptions(force_refresh=True, dnssec=False),
+        )
+    assert result.answers == refreshed.answers
+    assert result.raw is refreshed.raw
 
 
 @pytest.mark.trio
@@ -297,6 +347,27 @@ async def test_resolution_limits_and_invalid_referrals():
         authority.handler = bad_referral
         with pytest.raises(UpstreamError):
             await resolver.resolve_query("invalid.test", "A")
+
+
+@pytest.mark.trio
+async def test_server_expired_answer_schedules_refresh(monkeypatch):
+    key = QueryKey.make("expired.test", "A")
+    entry = rrset(key.name, "A", "192.0.2.1", ttl=1)
+    entry.expires_at = time.monotonic() - 1
+    result = resolver.ResolutionResult(
+        key, dns.rcode.NOERROR, answers=(entry,), stale=True
+    )
+    refreshes = []
+
+    async def resolve(*args):
+        return result
+
+    monkeypatch.setattr(server.resolver, "resolve_query", resolve)
+    monkeypatch.setattr(server.maintenance, "refresh_used", refreshes.append)
+    query = dns.message.make_query(key.name, key.rdtype)
+    response, _ = await server.handle_request(query, tcp=False)
+    assert response.answer[0].ttl == 0
+    assert refreshes == [key]
 
 
 @pytest.mark.trio

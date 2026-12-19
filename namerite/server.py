@@ -125,7 +125,9 @@ async def handle_request(
             return error_response(query, dns.rcode.REFUSED), None
         if trace is not None:
             trace.extend(result.trace)
-        return build_response(query, result, tcp=tcp), result
+        response = build_response(query, result, tcp=tcp)
+        if result.stale:
+            maintenance.refresh_used(result.key)
     except UnexpectedResolutionError as exc:
         if not exc.reported:
             logger.exception(
@@ -139,6 +141,8 @@ async def handle_request(
     except Exception as exc:
         logger.exception("unexpected error resolving %s %s", key.name, key.type_name)
         failure = exc
+    else:
+        return response, result
     return _request_failure(query, key, failure, trace)
 
 

@@ -17,6 +17,13 @@ if TYPE_CHECKING:
     import trio
 
 Purpose = Literal["client", "internal", "refresh"]
+MAX_RECORD_TTL = 7 * 24 * 3600
+MIN_REFRESH_INTERVAL = 24 * 3600.0
+
+
+def refresh_delay(ttl: int) -> float:
+    """Return the delay before background refresh consideration."""
+    return max(MIN_REFRESH_INTERVAL, ttl - min(60.0, ttl * 0.1))
 
 
 class ResolutionOptions(msgspec.Struct, frozen=True):
@@ -143,8 +150,8 @@ class RRsetData(msgspec.Struct):
         source = RecordSource(source) if isinstance(source, str) else source
         now = time.monotonic() if source.received_at is None else source.received_at
         ttl = min(ttl for _, ttl in records)
-        ttl = min(ttl, 7 * 24 * 3600)
-        refresh_at = now + max(0.0, ttl - min(60.0, ttl * 0.1))
+        ttl = min(ttl, MAX_RECORD_TTL)
+        refresh_at = now + refresh_delay(ttl)
         return cls(
             canonical_name(name),
             int(rdclass),
