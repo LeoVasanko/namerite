@@ -349,19 +349,10 @@ async def _attempt(
     endpoint: UpstreamEndpoint,
     context: ResolutionContext,
     send: trio.abc.SendChannel,
-    target: AuthorityTarget,
 ) -> None:
     try:
         if endpoint.delay:
             await trio.sleep(min(endpoint.delay, context.remaining()))
-        step = UpstreamStep(
-            endpoint.address,
-            endpoint.protocol,
-            target.zone,
-            target.nsnames.get(endpoint.address),
-        )
-        if not context.trace or context.trace[-1] != step:
-            context.trace.append(step)
         if endpoint.protocol == "dot":
             response = await _dot_exchange(key, endpoint.address, context)
         elif endpoint.protocol == "doq":
@@ -386,6 +377,8 @@ async def _attempt(
                         f"{endpoint.address}/{endpoint.protocol}: "
                         f"{dns.rcode.to_text(response.rcode())}"
                     ),
+                    endpoint.address,
+                    endpoint.protocol,
                 ),
             )
     except EXPECTED_ERRORS as exc:
@@ -393,8 +386,35 @@ async def _attempt(
             (
                 False,
                 f"{endpoint.address}/{endpoint.protocol}: {exc or type(exc).__name__}",
+                endpoint.address,
+                endpoint.protocol,
             ),
         )
+
+
+def _record_step(
+    context: ResolutionContext,
+    target: AuthorityTarget,
+    address: str,
+    protocol: str,
+) -> None:
+    step = UpstreamStep(address, protocol, target.zone, target.nsnames.get(address))
+    if not context.trace or context.trace[-1] != step:
+        context.trace.append(step)
+
+
+def _trace_failure(
+    context: ResolutionContext,
+    target: AuthorityTarget,
+    trace_start: int,
+    attempts: list[UpstreamEndpoint],
+    last_failure: UpstreamStep | None,
+) -> None:
+    del context.trace[trace_start:]
+    if last_failure is not None:
+        _record_step(context, target, last_failure.address, last_failure.protocol)
+    else:
+        _record_step(context, target, attempts[0].address, attempts[0].protocol)
 
 
 async def query_authoritative(
@@ -408,6 +428,7 @@ async def query_authoritative(
     """Query an authoritative zone using the best endpoint."""
     exclude = set() if exclude is None else exclude
     target = AuthorityTarget() if target is None else target
+    trace_start = len(context.trace)
     probe_endpoints = []
     for address in addresses:
         if address in exclude:
@@ -431,7 +452,6 @@ async def query_authoritative(
             endpoint,
             context,
             send,
-            target,
         )
     async with trio.open_nursery() as nursery:
         for index, endpoint in enumerate(attempts):
@@ -441,20 +461,30 @@ async def query_authoritative(
                 msgspec.structs.replace(endpoint, delay=index * RACE_DELAY),
                 context,
                 send,
-                target,
             )
         errors = []
+        last_failure = None
         try:
             with trio.fail_after(context.remaining()):
                 for _ in range(total_attempts):
                     succeeded, payload, *rest = await receive.receive()
                     if succeeded:
+                        del context.trace[trace_start:]
+                        _record_step(context, target, rest[0], rest[1])
                         nursery.cancel_scope.cancel()
                         return payload, rest[0], rest[1]
                     errors.append(payload)
+                    last_failure = UpstreamStep(
+                        rest[0],
+                        rest[1],
+                        target.zone,
+                        target.nsnames.get(rest[0]),
+                    )
         except trio.TooSlowError as exc:
+            _trace_failure(context, target, trace_start, attempts, last_failure)
             msg = "authoritative query race timed out"
             raise ResolutionTimeoutError(msg) from exc
         finally:
             nursery.cancel_scope.cancel()
+    _trace_failure(context, target, trace_start, attempts, last_failure)
     raise UpstreamError("; ".join(errors[-total_attempts:]))

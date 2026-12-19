@@ -453,9 +453,11 @@ async def _resolve_nameserver(
         context.purpose = "internal"
         context.dnssec = False
         for rdtype in (dns.rdatatype.A, dns.rdatatype.AAAA):
+            trace_start = len(context.trace)
             try:
                 result = await _resolve(QueryKey(nsname, rdtype), context)
             except ResolutionError:
+                del context.trace[trace_start:]
                 continue
             for rrset in result.answers:
                 if rrset.rdtype != rdtype:
@@ -596,6 +598,7 @@ async def _iterate(key: QueryKey, context: ResolutionContext) -> ResolutionResul
         )
         excluded_for_zone = excluded.setdefault(zone.zone, set())
         source = ""
+        trace_start = len(context.trace)
         try:
             message, source, _ = await _query_zone(
                 zone,
@@ -621,6 +624,7 @@ async def _iterate(key: QueryKey, context: ResolutionContext) -> ResolutionResul
         except InvalidResponseError as exc:
             if not source:
                 raise
+            del context.trace[trace_start:]
             excluded_for_zone.add(source)
             transport.note_bad_response(source, str(exc))
             continue
@@ -719,7 +723,7 @@ async def _complete_flight(
             flight.result = stale
             STATE.stats["stale_answers"] += 1
         else:
-            flight.error = error_with_trace(exc, tuple(context.trace))
+            flight.error = error_with_trace(exc, tuple(context.trace[-1:]))
 
 
 async def _run_flight(
@@ -754,11 +758,13 @@ async def _run_flight(
             )
             flight.error = UnexpectedResolutionError(
                 exc,
-                tuple(context.trace),
+                tuple(context.trace[-1:]),
                 reported=True,
             )
     finally:
-        flight.trace = tuple(context.trace)
+        flight.trace = tuple(
+            context.trace[-1:] if flight.error is not None else context.trace,
+        )
         existing = STATE.inflight.get(flight_key)
         if existing is flight:
             STATE.inflight.pop(flight_key, None)
@@ -868,13 +874,13 @@ async def _run_public(
     try:
         return await callback(*args, context)
     except EXPECTED_ERRORS as exc:
-        raise error_with_trace(exc, tuple(context.trace)) from exc
+        raise error_with_trace(exc, tuple(context.trace[-1:])) from exc
     except ExceptionGroup as exc:
         if expected_error_group(exc):
-            raise error_with_trace(exc, tuple(context.trace)) from exc
-        raise UnexpectedResolutionError(exc, tuple(context.trace)) from exc
+            raise error_with_trace(exc, tuple(context.trace[-1:])) from exc
+        raise UnexpectedResolutionError(exc, tuple(context.trace[-1:])) from exc
     except Exception as exc:
-        raise UnexpectedResolutionError(exc, tuple(context.trace)) from exc
+        raise UnexpectedResolutionError(exc, tuple(context.trace[-1:])) from exc
 
 
 async def prime_root() -> ResolutionResult:
@@ -900,6 +906,7 @@ async def _refresh_delegation(
     excluded: set[str] = set()
     for _ in range(MAX_DELEGATIONS + 1):
         source = ""
+        trace_start = len(context.trace)
         try:
             message, source, _ = await _query_zone(zone, key, context, excluded)
             if message.rcode() == dns.rcode.NOERROR and not message.answer:
@@ -925,6 +932,7 @@ async def _refresh_delegation(
         except InvalidResponseError as exc:
             if not source:
                 raise
+            del context.trace[trace_start:]
             excluded.add(source)
             transport.note_bad_response(source, str(exc))
     msg = "delegation refresh limit exceeded"

@@ -23,7 +23,9 @@ from namerite.model import (
     ResolutionLimitError,
     ResolutionOptions,
     ResolutionResult,
+    ResolutionTimeoutError,
     UnexpectedResolutionError,
+    UpstreamError,
     UpstreamStep,
     ZoneSecurity,
 )
@@ -221,9 +223,6 @@ async def test_attempt_protocols_and_server_edges(monkeypatch):
     key = QueryKey.make("example.test", "A")
     response = dns.message.make_response(dns.message.make_query(key.name, key.rdtype))
     send, receive = trio.open_memory_channel(2)
-    target = transport.AuthorityTarget(
-        dns.name.root, {"127.0.0.1": dns.name.from_text("ns.root.test.")}
-    )
     for protocol, exchange in (
         ("dot", transport._dot_exchange),
         ("doq", transport._doq_exchange),
@@ -236,7 +235,6 @@ async def test_attempt_protocols_and_server_edges(monkeypatch):
             transport.UpstreamEndpoint("127.0.0.1", protocol, delay=0.001),
             resolution_context(),
             send,
-            target,
         )
     assert (await receive.receive())[0] is True
     assert (await receive.receive())[0] is True
@@ -329,13 +327,64 @@ async def test_encrypted_invalid_responses_and_probe_scheduling(monkeypatch):
 
     response = dns.message.make_response(dns.message.make_query(key.name, "A"))
 
-    async def attempt(_key, endpoint, _context, send, _target):
+    async def attempt(_key, endpoint, _context, send):
         await send.send((True, response, endpoint.address, endpoint.protocol))
 
     monkeypatch.setattr(transport, "_attempt", attempt)
     monkeypatch.setattr(transport.probes, "selection", lambda _: (["udp"], ["dot"]))
+    context = resolution_context()
     async with runtime():
-        result, _, _ = await transport.query_authoritative(
-            key, ["127.0.0.1"], resolution_context()
+        result, address, protocol = await transport.query_authoritative(
+            key, ["127.0.0.1"], context
         )
     assert result is response
+    assert tuple(context.trace) == (UpstreamStep(address, protocol, None, None),)
+
+
+@pytest.mark.trio
+async def test_query_trace_failure_timeout_and_nameserver_retry(monkeypatch):
+    key = QueryKey.make("example.test", "A")
+
+    async def fail(_key, endpoint, _context, send):
+        await send.send((False, "offline", endpoint.address, endpoint.protocol))
+
+    monkeypatch.setattr(transport, "_attempt", fail)
+    monkeypatch.setattr(transport.probes, "selection", lambda _: (["udp"], []))
+    context = resolution_context()
+    async with runtime():
+        with pytest.raises(UpstreamError):
+            await transport.query_authoritative(
+                key, ["127.0.0.1", "192.0.2.1"], context
+            )
+    assert len(context.trace) == 1
+    assert context.trace[0].address in {"127.0.0.1", "192.0.2.1"}
+
+    async def slow(*_):
+        await trio.sleep(1)
+
+    monkeypatch.setattr(transport, "_attempt", slow)
+    context = resolution_context(timeout=0.01)
+    async with runtime():
+        with pytest.raises(ExceptionGroup) as error:
+            await transport.query_authoritative(key, ["127.0.0.1"], context)
+    assert isinstance(error.value.exceptions[0], ResolutionTimeoutError)
+    assert tuple(context.trace) == (UpstreamStep("127.0.0.1", "udp", None, None),)
+
+    nsname = dns.name.from_text("ns.example.test.")
+    zone = delegation(dns.name.from_text("example.test."))
+    failed = UpstreamStep("192.0.2.1", "udp", zone.zone, nsname)
+    winner = UpstreamStep("2001:db8::53", "udp", zone.zone, nsname)
+
+    async def resolve(key, context):
+        if key.rdtype == dns.rdatatype.A:
+            context.trace.append(failed)
+            raise ResolutionError("offline")
+        context.trace.append(winner)
+        entry = rrset(nsname, "AAAA", "2001:db8::53")
+        return ResolutionResult(key, dns.rcode.NOERROR, answers=(entry,))
+
+    monkeypatch.setattr(resolver, "_resolve", resolve)
+    context = resolution_context()
+    addresses = await resolver._resolve_nameserver(nsname, zone, context)
+    assert addresses == ["2001:db8::53"]
+    assert tuple(context.trace) == (winner,)
