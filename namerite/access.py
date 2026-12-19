@@ -105,7 +105,7 @@ def log_cache_stats() -> None:
     )
     message = (
         f"📊 {items} items cached, {100 * STATE.cache_hit_rate:.0f}% requests hit, "
-        f"in {inbound:.1f}/s out {outbound:.1f}/s"
+        f"in {inbound:.0f}/s out {outbound:.0f}/s"
     )
     if STATE.refreshing:
         message += f", {len(STATE.refreshing)} refreshing"

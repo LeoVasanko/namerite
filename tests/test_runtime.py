@@ -414,7 +414,7 @@ def test_cache_statistics_log(monkeypatch, caplog):
     access.log_cache_stats()
 
     assert caplog.records[-1].message == (
-        "📊 6 items cached, 75% requests hit, in 20.0/s out 2.0/s, 1 refreshing"
+        "📊 6 items cached, 75% requests hit, in 20/s out 2/s, 1 refreshing"
     )
     STATE.stats["resolution_queries"] = 200
     STATE.stats["upstream_udp_queries"] = 10
@@ -426,7 +426,7 @@ def test_cache_statistics_log(monkeypatch, caplog):
     monkeypatch.setattr(access.time, "monotonic", lambda: 110)
     access.log_cache_stats()
     assert caplog.records[-1].message == (
-        "📊 6 items cached, 75% requests hit, in 20.0/s out 2.0/s"
+        "📊 6 items cached, 75% requests hit, in 20/s out 2/s"
     )
 
 
