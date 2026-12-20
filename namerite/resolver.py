@@ -682,7 +682,7 @@ def _candidate_failed(upstream: forward.Upstream, error: BaseException) -> None:
         or "TooSlowError" in message
         or "timed out" in message
     ):
-        _candidate_health_delay(upstream, 0.0)
+        _candidate_health_delay(upstream, max(0.0, health.delay - 2.0))
     else:
         _candidate_health_delay(upstream, max(0.0, health.delay - 0.5))
 

@@ -38,6 +38,12 @@ async def test_health_delay_transitions(monkeypatch, caplog):
         )
         with pytest.raises(trio.TooSlowError):
             await resolver._resolve_candidate(upstream, key, resolution_context())
+        assert resolver._candidate_health(upstream).delay == 2.0
+        assert not [
+            record.message for record in caplog.records if "🩺" in record.message
+        ]
+        with pytest.raises(trio.TooSlowError):
+            await resolver._resolve_candidate(upstream, key, resolution_context())
         assert resolver._candidate_health(upstream).delay == 0.0
         messages = [
             record.message for record in caplog.records if "🩺" in record.message
@@ -129,5 +135,5 @@ async def test_failed_candidate_starts_next_immediately(monkeypatch):
         )
         assert result.trace[0].address == "second.test"
         assert started.is_set()
-        assert resolver._candidate_health(first).delay == 0.0
+        assert resolver._candidate_health(first).delay == 2.0
         assert resolver._candidate_health(second).delay == 4.0
