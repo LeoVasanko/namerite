@@ -16,6 +16,7 @@ import httpx
 import msgspec
 import platformdirs
 
+from .bootstrap import HTTPTransport
 from .model import ResolutionError
 
 DOWNLOAD_TIMEOUT = 30.0
@@ -68,6 +69,7 @@ class CacheMetadata(msgspec.Struct, frozen=True):
 def create_client() -> httpx.AsyncClient:
     """Create a client which leaves content decoding to the caller."""
     return httpx.AsyncClient(
+        transport=HTTPTransport(),
         follow_redirects=True,
         timeout=httpx.Timeout(DOWNLOAD_TIMEOUT),
         headers={"User-Agent": USER_AGENT, "Accept-Encoding": "zstd"},

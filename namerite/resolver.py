@@ -15,7 +15,7 @@ import dns.rdatatype
 import msgspec
 import trio
 
-from . import access, adblock, forward, transport
+from . import access, adblock, forward, hosts, transport
 from . import dnssec as validation
 from .cache import (
     MAX_ALIASES,
@@ -659,25 +659,31 @@ async def _resolve(
             msg = "CNAME/DNAME loop detected"
             raise InvalidResponseError(msg)
         seen.add(current.name)
-        blocked = adblock.blocked_result(
-            key,
-            tuple(collected),
-            name=current.name,
+        result = hosts.result(current)
+        blocked = (
+            None
+            if result is not None
+            else adblock.blocked_result(
+                key,
+                tuple(collected),
+                name=current.name,
+            )
         )
         if blocked is not None:
             return blocked
-        result = (
-            None
-            if force_refresh and current == key
-            else cached_result(
-                current,
-                CachePolicy(
-                    allow_stale=context.purpose == "client",
-                    purpose=context.purpose,
-                    require_validation=context.dnssec,
-                ),
+        if result is None:
+            result = (
+                None
+                if force_refresh and current == key
+                else cached_result(
+                    current,
+                    CachePolicy(
+                        allow_stale=context.purpose == "client",
+                        purpose=context.purpose,
+                        require_validation=context.dnssec,
+                    ),
+                )
             )
-        )
         if result is None and forward.CONFIG.get("upstreams"):
             try:
                 result = await forward.query(current, context)
@@ -799,7 +805,7 @@ def _adblock_result(key: QueryKey) -> ResolutionResult | None:
     return adblock.blocked_result(key)
 
 
-async def resolve_query(
+async def resolve_query(  # noqa: C901
     name: str | dns.name.Name,
     rdtype: int | str = dns.rdatatype.A,
     rdclass: int | str = dns.rdataclass.IN,
@@ -809,7 +815,9 @@ async def resolve_query(
     """Resolve one DNS query iteratively."""
     options = ResolutionOptions() if options is None else options
     key = QueryKey.make(name, rdtype, rdclass)
-    cached = _adblock_result(key)
+    cached = hosts.result(key)
+    if cached is None:
+        cached = _adblock_result(key)
     use_dnssec = DNSSEC if options.dnssec is None else options.dnssec
     cache_coverage = coverage(key)
     if cached is None and not options.force_refresh:
@@ -866,6 +874,10 @@ def cached_query(
 ) -> ResolutionResult | None:
     """Return a cached query result when available."""
     key = QueryKey.make(name, rdtype, rdclass)
+    fixed = hosts.result(key)
+    if fixed is not None:
+        _record_resolution(1.0)
+        return fixed
     blocked = _adblock_result(key)
     if blocked is not None:
         _record_resolution(1.0)

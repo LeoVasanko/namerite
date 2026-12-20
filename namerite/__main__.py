@@ -18,6 +18,7 @@ from . import (
     access,
     adblock,
     forward,
+    hosts,
     resolver,
     server,
     startupbox,
@@ -40,6 +41,13 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=argparse.SUPPRESS,
         help="recursive upstream (DNS, DoT, DoQ, HTTP, or HTTPS)",
+    )
+    parser.add_argument(
+        "--hosts",
+        metavar="FILE",
+        action="append",
+        default=argparse.SUPPRESS,
+        help="fixed IP-to-hostname mappings (repeatable)",
     )
     parser.add_argument(
         "--adblock",
@@ -66,6 +74,13 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=argparse.SUPPRESS,
         help="recursive upstream (DNS, DoT, DoQ, HTTP, or HTTPS)",
+    )
+    serve.add_argument(
+        "--hosts",
+        metavar="FILE",
+        action="append",
+        default=argparse.SUPPRESS,
+        help="fixed IP-to-hostname mappings (repeatable)",
     )
     serve.add_argument(
         "--cert",
@@ -105,6 +120,13 @@ def _parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="recursive upstream (DNS, DoT, DoQ, HTTP, or HTTPS)",
     )
+    resolve.add_argument(
+        "--hosts",
+        metavar="FILE",
+        action="append",
+        default=argparse.SUPPRESS,
+        help="fixed IP-to-hostname mappings (repeatable)",
+    )
     resolve.add_argument("name")
     resolve.add_argument("qtype", nargs="?", default="A")
 
@@ -141,10 +163,10 @@ def _apply_common(args: argparse.Namespace) -> None:
 
 
 async def _resolve(args: argparse.Namespace) -> int:
-    await adblock.load()
     async with trio.open_nursery() as nursery:
         STATE.runtime.nursery = nursery
         try:
+            await adblock.load()
             result = await resolver.resolve_query(args.name, args.qtype)
         finally:
             await transport.close_encrypted_sessions()
@@ -198,9 +220,10 @@ def _contains_keyboard_interrupt(group: BaseExceptionGroup) -> bool:
 
 def _configure(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     try:
+        hosts.configure(getattr(args, "hosts", None))
         forward.configure(getattr(args, "resolver", None))
         adblock.configure(getattr(args, "adblock", None))
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         parser.error(str(exc))
     if args.command == "serve" and args.https and not args.cert:
         parser.error("--https requires --cert")

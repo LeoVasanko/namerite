@@ -94,7 +94,29 @@ The option also works with one-shot resolution:
 namerite resolve -r 1.1.1.1 example.com
 ```
 
-TLS certificates are not verified for upstream connections.
+Encrypted upstreams configured with a hostname verify the certificate and its
+hostname. IP literals disable certificate verification. The configured hostname is
+kept for TLS SNI, HTTP authority, and access logs. Hostnames are resolved through
+fixed mappings or iterative DNS without using the operating-system resolver or
+re-entering the configured upstreams. HTTPX downloads use the same bootstrap path.
+
+## Fixed hostname mappings
+
+Use `--hosts FILE` for fixed IP-to-hostname mappings in standard hosts-file format.
+IPv4 and IPv6 addresses are supported, and the option can be repeated:
+
+```sh
+namerite --hosts /etc/namerite.hosts -r https://zi.fi
+```
+
+```text
+95.217.2.146 zi.fi
+2a01:4f9:c010:52a9::1 zi.fi
+```
+
+Fixed-map answers are returned before adblock filtering, cache access, or other
+resolution. They are also used when bootstrapping recursive upstreams and HTTPX
+downloads.
 
 Every 100 resolution requests, Namerite logs the number of cached items, the
 exponentially decayed cache hit percentage, and inbound and outbound request

@@ -271,7 +271,7 @@ def test_forward_result_negative_and_secure():
     nxdomain.authority.append(
         dns.rrset.from_text("test.", 60, "IN", "NSEC", "next.test. A RRSIG NSEC")
     )
-    result = forward._result(key, nxdomain, upstream, "127.0.0.1", context)
+    result = forward._result(key, nxdomain, upstream, context)
     assert result.raw is nxdomain
     assert result.secure_now()
     negative = STATE.nxdomain[NegativeKey(key.name, key.rdclass)]
@@ -280,27 +280,27 @@ def test_forward_result_negative_and_secure():
 
     nodata = dns.message.make_response(query)
     nodata.authority.append(soa("test.").to_rrset(time.monotonic()))
-    forward._result(key, nodata, upstream, "127.0.0.1", context)
+    forward._result(key, nodata, upstream, context)
     assert STATE.nodata[key].validation == "insecure"
 
     other = QueryKey.make("other.test", "A")
     other_query = dns.message.make_query(other.name, other.rdtype)
     empty = dns.message.make_response(other_query)
     empty.set_rcode(dns.rcode.NXDOMAIN)
-    forward._result(other, empty, upstream, "127.0.0.1", context)
+    forward._result(other, empty, upstream, context)
     assert NegativeKey(other.name, other.rdclass) not in STATE.nxdomain
 
     positive = dns.message.make_response(query)
     positive.answer.append(dns.rrset.from_text(key.name, 60, "IN", "A", "192.0.2.123"))
     positive.authority.append(soa("test.").to_rrset(time.monotonic()))
-    forward._result(key, positive, upstream, "127.0.0.1", context)
+    forward._result(key, positive, upstream, context)
 
     zero_key = QueryKey.make("zero.test", "A")
     zero_query = dns.message.make_query(zero_key.name, zero_key.rdtype)
     zero = dns.message.make_response(zero_query)
     zero.set_rcode(dns.rcode.NXDOMAIN)
     zero.authority.append(soa("zero.test.", ttl=0).to_rrset(time.monotonic()))
-    forward._result(zero_key, zero, upstream, "127.0.0.1", context)
+    forward._result(zero_key, zero, upstream, context)
 
 
 def test_http_errors(monkeypatch):
@@ -397,7 +397,7 @@ async def test_forward_races_addresses_and_cancels_slow_attempts(monkeypatch):
     monkeypatch.setattr(forward, "_endpoint", endpoint)
     with trio.fail_after(1):
         result = await forward.query(key, resolution_context())
-    assert result.trace[0].address == "fast"
+    assert result.trace[0].address == "upstream.test"
     assert cancelled.is_set()
 
 

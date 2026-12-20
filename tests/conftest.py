@@ -11,9 +11,11 @@ import trio
 
 from namerite import (
     adblock,
+    bootstrap,
     cache,
     dnssec,
     forward,
+    hosts,
     maintenance,
     probes,
     proofs,
@@ -31,6 +33,7 @@ MUTABLE_MAPS = (
     STATE.delegations,
     adblock.CONFIG,
     forward.CONFIG,
+    hosts.CONFIG,
     STATE.doq_connections,
     STATE.endpoints,
     STATE.inflight,
@@ -52,9 +55,11 @@ LOGGERS = (
 )
 MODULES = (
     adblock,
+    bootstrap,
     cache,
     dnssec,
     forward,
+    hosts,
     maintenance,
     probes,
     proofs,

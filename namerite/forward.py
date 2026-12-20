@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
-import socket
 import time
 from typing import NoReturn
 from urllib.parse import urlsplit
@@ -16,7 +15,7 @@ import dns.rdatatype
 import msgspec
 import trio
 
-from . import transport
+from . import bootstrap, transport
 from .cache import store_nodata, store_nxdomain, store_rrset
 from .errors import EXPECTED_ERRORS
 from .model import (
@@ -42,6 +41,20 @@ class Upstream(msgspec.Struct, frozen=True):
     host: str
     port: int
     path: str = "/dns-query"
+
+    @property
+    def is_ip(self) -> bool:
+        """Return whether the configured host is an IP literal."""
+        try:
+            ipaddress.ip_address(self.host)
+        except ValueError:
+            return False
+        return True
+
+    @property
+    def verify(self) -> bool:
+        """Return whether TLS certificates should be authenticated."""
+        return self.protocol in {"dot", "doq", "https"} and not self.is_ip
 
 
 CONFIG: dict[str, object] = {"upstreams": [], "health": {}}
@@ -128,9 +141,7 @@ def configure(value: str | list[str] | tuple[str, ...] | None) -> None:
 
 
 async def _addresses(upstream: Upstream) -> list[str]:
-    kind = socket.SOCK_DGRAM if upstream.protocol == "doq" else socket.SOCK_STREAM
-    info = await trio.socket.getaddrinfo(upstream.host, upstream.port, type=kind)
-    return list(dict.fromkeys(item[4][0] for item in info))
+    return await bootstrap.addresses(upstream.host)
 
 
 def _authority(upstream: Upstream) -> str:
@@ -203,6 +214,7 @@ async def _endpoint(
             upstream.port,
             protocol,
             upstream.host,
+            verify=upstream.verify,
         )
         if upstream.protocol in {"doq", "https"}:
             query.id = 0
@@ -263,7 +275,6 @@ def _result(
     key: QueryKey,
     response: dns.message.Message,
     upstream: Upstream,
-    address: str | None,
     context: ResolutionContext,
 ) -> ResolutionResult:
     source = f"recursive {upstream.host}"
@@ -279,7 +290,7 @@ def _result(
         store_rrset(entry, context.purpose)
     _negative(key, response, authority, context)
     step = UpstreamStep(
-        address or upstream.host,
+        upstream.host,
         "h3"
         if upstream.protocol == "https"
         else "doh"
@@ -333,7 +344,7 @@ async def _query_upstream(
                 succeeded, payload, address = await receive.receive()
                 if succeeded:
                     nursery.cancel_scope.cancel()
-                    return _result(key, payload, upstream, address, context)
+                    return _result(key, payload, upstream, context)
                 last_error = payload
     raise last_error
 
