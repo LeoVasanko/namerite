@@ -24,7 +24,7 @@ from aioquic.h3.events import DataReceived as H3DataReceived
 from aioquic.h3.events import HeadersReceived as H3HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
 
-from namerite import resolver, server, transport
+from namerite import _sessions, forward, probes, resolver, server, transport
 from namerite.model import (
     EndpointKey,
     QueryKey,
@@ -41,6 +41,17 @@ from tests.support import (
     use_udp_only,
 )
 from tests.test_resolver import prepare
+
+
+def test_timeout_defaults():
+    assert transport.QUERY_TIMEOUT == 0.5
+    assert transport.TCP_TIMEOUT == 1.5
+    assert probes.ENCRYPTED_TIMEOUT == 1.5
+    assert _sessions.CONNECT_TIMEOUT == 1.5
+    assert transport.RACE_DELAY == 0.1
+    assert not hasattr(resolver, "RESOLUTION_TIMEOUT")
+    assert resolver.CLIENT_TIMEOUT == 10.0
+    assert forward.FORWARD_TIMEOUT == 4.0
 
 
 async def http_exchange(port, requests, *, eof=False):
@@ -272,7 +283,7 @@ async def test_query_failures_and_health_tracking():
         authority = await LocalAuthoritative(lambda _: None).start(nursery)
         PORT_OVERRIDES[53] = authority.port
         transport.QUERY_TIMEOUT = 0.02
-        resolver.RESOLUTION_TIMEOUT = 0.05
+        resolver.CLIENT_TIMEOUT = 0.05
         use_udp_only()
         with pytest.raises(ResolutionTimeoutError):
             await transport.query_authoritative(

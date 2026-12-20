@@ -65,8 +65,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DNSSEC = True
-RESOLUTION_TIMEOUT = 10.0
-CLIENT_TIMEOUT = 12.0
+CLIENT_TIMEOUT = 10.0
 CACHE_HIT_DECAY = 0.99
 CACHE_STATS_REQUESTS = 100
 MAX_RESOLUTION_STEPS = 64
@@ -85,7 +84,7 @@ class ResponseContext(msgspec.Struct):
 
 def _context(purpose: Purpose) -> ResolutionContext:
     return ResolutionContext(
-        trio.current_time() + RESOLUTION_TIMEOUT,
+        trio.current_time() + CLIENT_TIMEOUT,
         purpose,
         dnssec=DNSSEC,
     )

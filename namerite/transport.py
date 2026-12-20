@@ -44,11 +44,11 @@ from .wire import make_upstream_query, valid_response
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-QUERY_TIMEOUT = 1.5
-TCP_TIMEOUT = 3.0
+QUERY_TIMEOUT = 0.5
+TCP_TIMEOUT = 1.5
 MAX_QUERIES = 200
 MAX_SERVER_ATTEMPTS = 4
-RACE_DELAY = 0.15
+RACE_DELAY = 0.1
 FAILURE_BACKOFF_BASE = 0.5
 FAILURE_BACKOFF_MAX = 30.0
 MAX_PROBES = 16

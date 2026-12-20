@@ -8,7 +8,7 @@ from .model import EndpointKey, ProbeState
 from .state import STATE
 
 PROTOCOLS = ("dot", "doq")
-ENCRYPTED_TIMEOUT = 4.0
+ENCRYPTED_TIMEOUT = 1.5
 PROBE_PERSISTENCE = 259_200.0
 PROBE_DAMPING = 86_400.0
 

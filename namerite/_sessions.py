@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
     from aioquic.tls import SessionTicket
 
+CONNECT_TIMEOUT = 1.5
 DOQ_PROTOCOL_ERROR = 2
 DOQ_REQUEST_CANCELLED = 3
 DNS_HEADER_SIZE = 12
@@ -108,7 +109,7 @@ class Pool:
         *,
         limit: int = 64,
         idle: float = 30.0,
-        connect_timeout: float = 4.0,
+        connect_timeout: float = CONNECT_TIMEOUT,
         max_pending: int = 128,
     ) -> None:
         if max_pending > MAX_PENDING_REQUESTS:

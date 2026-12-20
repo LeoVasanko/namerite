@@ -235,7 +235,6 @@ def fast_resolution():
     wire.DNSSEC = False
     transport.MAX_SERVER_ATTEMPTS = 1
     transport.RACE_DELAY = 0.0
-    resolver.RESOLUTION_TIMEOUT = 1.0
     resolver.CLIENT_TIMEOUT = 2.0
 
 
