@@ -130,7 +130,9 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
         if result is not None
         else dns.rcode.SERVFAIL
     )
-    if result is not None and result.unexpected_error:
+    if result is not None and result.blocked:
+        status = "🚫"
+    elif result is not None and result.unexpected_error:
         status = "💣"
     elif rcode == dns.rcode.NOERROR:
         status = "✅"

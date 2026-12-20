@@ -209,10 +209,11 @@ def _build_runtime(
     updates: list[SourceUpdate],
     previous: Runtime,
     cancel_event: threading.Event,
-) -> tuple[Runtime, bool, list[str]]:
+) -> tuple[Runtime, bool, list[str], list[str]]:
     states = dict(previous.states)
     changed = False
     errors = []
+    updated = []
     for update in updates:
         if cancel_event.is_set():
             raise FilterBuildCancelledError
@@ -232,8 +233,10 @@ def _build_runtime(
         if state is not None:
             states[source.key] = state
             changed = changed or source_changed
+            if source_changed:
+                updated.append(source.name)
     if not changed:
-        return Runtime(previous.filters, states), False, errors
+        return Runtime(previous.filters, states), False, errors, updated
     active = tuple(
         states[update.source.key].filters
         for update in updates
@@ -243,7 +246,17 @@ def _build_runtime(
         active,
         cancel_event=cancel_event,
     )
-    return Runtime(filters, states), True, errors
+    return Runtime(filters, states), True, errors, updated
+
+
+def _update_names(names: list[str]) -> str:
+    match names:
+        case [name]:
+            return name
+        case [first, second]:
+            return f"{first} and {second}"
+        case _:
+            return f"{', '.join(names[:-1])}, and {names[-1]}"
 
 
 async def _apply_updates(updates: list[SourceUpdate]) -> bool:
@@ -253,7 +266,7 @@ async def _apply_updates(updates: list[SourceUpdate]) -> bool:
     cancel_event = threading.Event()
     try:
         with trio.fail_after(BUILD_TIMEOUT):
-            runtime, changed, errors = await trio.to_thread.run_sync(
+            runtime, changed, errors, updated = await trio.to_thread.run_sync(
                 _build_runtime,
                 updates,
                 previous,
@@ -269,10 +282,7 @@ async def _apply_updates(updates: list[SourceUpdate]) -> bool:
     for error in errors:
         logger.warning("%s", error)
     if changed:
-        logger.info(
-            "active blocklist contains rules from %d sources",
-            len(runtime.states),
-        )
+        logger.info("🛡️ Blocklist update: %s", _update_names(updated))
     return changed
 
 

@@ -118,31 +118,34 @@ async def test_adblock_build_remote_reuse_and_errors():
     source = adblock.Source("remote", url="https://example.test/list")
     empty = adblock._empty_runtime()
     update = adblock.SourceUpdate(source, SAMPLE, "identity", "one")
-    runtime, changed, errors = adblock._build_runtime(
+    runtime, changed, errors, updated = adblock._build_runtime(
         [update], empty, threading.Event()
     )
     assert changed
     assert not errors
+    assert updated == ["remote"]
     first_filters = runtime.filters
     same = adblock.SourceUpdate(source, SAMPLE, "identity", "two")
-    runtime, changed, errors = adblock._build_runtime(
+    runtime, changed, errors, updated = adblock._build_runtime(
         [same], runtime, threading.Event()
     )
     assert not changed
+    assert not updated
     assert runtime.filters is first_filters
     assert runtime.states[source.key].etag == "two"
     unchanged = adblock.SourceUpdate(source, unchanged=True)
-    runtime, changed, _ = adblock._build_runtime(
+    runtime, changed, _, _ = adblock._build_runtime(
         [unchanged], runtime, threading.Event()
     )
     assert not changed
     assert runtime.filters is first_filters
     failed = adblock.SourceUpdate(source, error="offline")
-    runtime, changed, errors = adblock._build_runtime(
+    runtime, changed, errors, updated = adblock._build_runtime(
         [failed], runtime, threading.Event()
     )
     assert not changed
     assert errors == ["offline"]
+    assert not updated
     assert runtime.filters is first_filters
 
 
@@ -151,13 +154,13 @@ def test_adblock_build_cache_and_cancellation(monkeypatch):
     entry = CacheEntry(SAMPLE, "identity", "cached")
     monkeypatch.setattr(adblock, "read_cache", Mock(return_value=entry))
     update = adblock.SourceUpdate(source, use_cache=True)
-    runtime, changed, _ = adblock._build_runtime(
+    runtime, changed, _, _ = adblock._build_runtime(
         [update], adblock._empty_runtime(), threading.Event()
     )
     assert changed
     assert runtime.states[source.key].etag == "cached"
     monkeypatch.setattr(adblock, "read_cache", Mock(return_value=None))
-    runtime, changed, _ = adblock._build_runtime(
+    runtime, changed, _, _ = adblock._build_runtime(
         [adblock.SourceUpdate(source, unchanged=True)],
         adblock._empty_runtime(),
         threading.Event(),
@@ -187,7 +190,7 @@ async def test_adblock_apply_timeout_and_cancel(monkeypatch):
 
 
 @pytest.mark.trio
-async def test_adblock_refresh_combines_remote_sources(monkeypatch):
+async def test_adblock_refresh_combines_remote_sources(monkeypatch, caplog):
     adblock.configure(["https://one.test/list", "https://two.test/list"])
 
     class Client:
@@ -208,7 +211,12 @@ async def test_adblock_refresh_combines_remote_sources(monkeypatch):
             )
         ),
     )
-    await adblock.refresh()
+    with caplog.at_level(logging.INFO, logger=adblock.logger.name):
+        await adblock.refresh()
+    updates = [record.message for record in caplog.records if "🛡️" in record.message]
+    assert updates == [
+        "🛡️ Blocklist update: https://one.test/list and https://two.test/list"
+    ]
     assert adblock.blocked(dns.name.from_text("sub.one.test"))
     assert adblock.blocked(dns.name.from_text("two.test"))
     assert not adblock.blocked(dns.name.from_text("sub.two.test"))
@@ -217,6 +225,9 @@ async def test_adblock_refresh_combines_remote_sources(monkeypatch):
     )
     await adblock.refresh()
     assert adblock.blocked(dns.name.from_text("one.test"))
+    assert [
+        record.message for record in caplog.records if "🛡️" in record.message
+    ] == updates
 
 
 @pytest.mark.trio
@@ -254,7 +265,7 @@ async def test_adblock_resolution_and_logging(caplog):
     query = dns.message.make_query("ads.example.org", "A")
     with caplog.at_level(logging.INFO, logger="namerite.access"):
         access.log("U53", "127.0.0.1", access.AccessEvent(query, 0.0, result))
-    assert "blocked ⚠️" in caplog.text
+    assert "blocked 🚫" in caplog.text
     assert "cached" not in caplog.text
 
 
@@ -267,7 +278,7 @@ def test_adblock_cli_sources():
 
 def test_adblock_local_and_processing_errors(tmp_path):
     missing = adblock.Source("missing", path=tmp_path / "missing.txt")
-    _, changed, errors = adblock._build_runtime(
+    _, changed, errors, _ = adblock._build_runtime(
         [adblock.SourceUpdate(missing)],
         adblock._empty_runtime(),
         threading.Event(),
@@ -275,7 +286,7 @@ def test_adblock_local_and_processing_errors(tmp_path):
     assert not changed
     assert "could not read blocklist" in errors[0]
     remote = adblock.Source("remote", url="https://example.test/list")
-    _, changed, errors = adblock._build_runtime(
+    _, changed, errors, _ = adblock._build_runtime(
         [adblock.SourceUpdate(remote, b"\xff", "identity")],
         adblock._empty_runtime(),
         threading.Event(),
@@ -299,3 +310,18 @@ async def test_adblock_remote_not_modified_and_local_only_updates(
     updates = await adblock._updates_from_network()
     assert len(updates) == 1
     assert updates[0].source.path == path
+
+
+@pytest.mark.trio
+async def test_adblock_update_log_is_human_readable_and_silent_when_unchanged(caplog):
+    source = adblock.Source("adguard", url="https://example.test/list")
+    update = adblock.SourceUpdate(source, SAMPLE, "identity", "one")
+    with caplog.at_level(logging.INFO, logger=adblock.logger.name):
+        assert await adblock._apply_updates([update])
+        assert not await adblock._apply_updates(
+            [adblock.SourceUpdate(source, SAMPLE, "identity", "two")]
+        )
+    messages = [record.message for record in caplog.records if "🛡️" in record.message]
+    assert messages == ["🛡️ Blocklist update: adguard"]
+    assert adblock._update_names(["one", "two"]) == "one and two"
+    assert adblock._update_names(["one", "two", "three"]) == "one, two, and three"
