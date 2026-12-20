@@ -536,12 +536,6 @@ async def serve(
                     configuration if port == encrypted_port else https_configuration
                 )
                 nursery.start_soon(doq.serve_listener, host, selected, sock)
-            for host in LISTEN_ADDRESSES:
-                logger.info("listening on %s:%d over DoT", host, encrypted_port)
-                logger.info("listening on %s:%d over DoQ", host, encrypted_port)
-                if https:
-                    logger.info("listening on %s:%d over HTTPS", host, https_port)
-                logger.info("listening on %s:%d over UDP and TCP", host, dns_port)
             await trio.sleep_forever()
     finally:
         await transport.close_encrypted_sessions()

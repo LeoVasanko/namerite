@@ -4,6 +4,7 @@ import logging
 import runpy
 import shutil
 import ssl
+import subprocess
 import sys
 import time
 from functools import partial
@@ -14,12 +15,26 @@ from unittest.mock import AsyncMock
 import dns.message
 import dns.name
 import dns.rcode
+from aioquic import tls as aioquic_tls
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
 import pytest
 import trio
 from namerite import __version__
 
 from namerite import __main__ as cli
-from namerite import access, cache, doq, maintenance, probes, resolver, server, tls
+from namerite import (
+    access,
+    cache,
+    doq,
+    maintenance,
+    probes,
+    resolver,
+    server,
+    startupbox,
+    tls,
+)
 from namerite.model import (
     EndpointKey,
     NegativeKey,
@@ -87,6 +102,12 @@ def test_tls_generation_cache_and_certbot_layout(tmp_path):
     certificate, key = tls._generate()
     assert certificate.startswith(b"-----BEGIN CERTIFICATE-----")
     assert b"PRIVATE KEY-----" in key.splitlines()[0]
+    loaded_certificate = x509.load_pem_x509_certificate(certificate)
+    assert isinstance(loaded_certificate.public_key(), ed25519.Ed25519PublicKey)
+    assert isinstance(
+        serialization.load_pem_private_key(key, password=None),
+        ed25519.Ed25519PrivateKey,
+    )
     assert tls.material(str(certbot)) == (
         str(certbot / "fullchain.pem"),
         str(certbot / "privkey.pem"),
@@ -684,7 +705,8 @@ def test_cli_bind_error_is_clean(monkeypatch, capsys):
     )
     assert cli.main(["serve"]) == 2
     error = capsys.readouterr().err
-    assert error == "could not bind listeners: busy\n"
+    assert f"Namerite DNS {__version__}" in error
+    assert error.endswith("could not bind listeners: busy\n")
     assert "Traceback" not in error
 
 
@@ -710,3 +732,67 @@ async def test_bound_listeners_close():
     )
     await bound.close()
     assert udp.closed and tcp.closed and quic.closed
+
+
+def test_startup_box_and_banner(monkeypatch, capsys):
+    startupbox.print_box("Namerite v1\nDNS")
+    assert capsys.readouterr().err == (
+        "╭─────────────╮\n│ Namerite v1 │\n│ DNS         │\n╰─────────────╯\n"
+    )
+    monkeypatch.setattr(cli.server, "serve", AsyncMock())
+    assert cli.main(["serve"]) == 0
+    output = capsys.readouterr()
+    assert f"Namerite DNS {__version__}" in output.err
+    assert "UDP/TCP 53 · DoT/DoQ 853" in output.err
+    assert "Recursive DNS resolver" not in output.err
+    assert not output.out
+
+
+def test_modern_tls_defaults():
+    context = aioquic_tls.Context(is_client=True)
+    assert context._supported_groups[0] == aioquic_tls.Group.X25519MLKEM768
+    assert aioquic_tls.Group.X25519 in context._supported_groups
+    assert aioquic_tls.SignatureAlgorithm.ED25519 in context._signature_algorithms
+
+
+def test_dsa_import_warnings_are_suppressed():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import warnings; warnings.simplefilter('always'); "
+            "import namerite; import dns.dnssecalgs.dsa",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "DSA is deprecated" not in result.stderr
+
+
+def test_startup_banner_config_summary(monkeypatch, capsys):
+    monkeypatch.setattr(cli.server, "serve", AsyncMock())
+    assert (
+        cli.main(
+            [
+                "serve",
+                "--high-ports",
+                "--https",
+                "--cert",
+                "certs",
+                "--adblock",
+                "adguard",
+                "--adblock",
+                "hagezi-light",
+                "-r",
+                "1.1.1.1",
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().err
+    assert "UDP/TCP 1053 · DoT/DoQ 1853 · HTTPS 1443" in output
+    assert "blocklist" not in output
+    assert "upstream" not in output
+    assert "0.0.0.0" not in output
+    assert "::" not in output

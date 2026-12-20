@@ -13,7 +13,16 @@ import dns.rdatatype
 import tracerite
 import trio
 
-from . import __version__, access, adblock, forward, resolver, server, transport
+from . import (
+    __version__,
+    access,
+    adblock,
+    forward,
+    resolver,
+    server,
+    startupbox,
+    transport,
+)
 from .model import ResolutionError
 from .state import STATE
 from .wire import DNSSEC, EDNS_PAYLOAD, build_response
@@ -189,6 +198,14 @@ def _configure(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Non
     _apply_common(args)
 
 
+def _startup_config(args: argparse.Namespace) -> str:
+    offset = 1000 if args.high_ports else 0
+    details = [f"UDP/TCP {53 + offset}", f"DoT/DoQ {853 + offset}"]
+    if args.https:
+        details.append(f"HTTPS {443 + offset}")
+    return " · ".join(details)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     argv = sys.argv[1:] if argv is None else argv
@@ -197,6 +214,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     _configure(args, parser)
+    if args.command == "serve":
+        startupbox.print_box(f"Namerite DNS {__version__}\n{_startup_config(args)}")
 
     try:
         if args.command == "resolve":
