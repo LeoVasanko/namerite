@@ -146,6 +146,7 @@ async def test_transport_failures_and_exact_eof():
             "fail",
             "timeout",
         }
+        await transport.close_encrypted_sessions()
         assert not STATE.doq_managers
         silent.close()
 

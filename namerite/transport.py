@@ -10,9 +10,11 @@ import dns.asyncquery
 import dns.exception
 import dns.flags
 import dns.message
+import dns.quic
 import dns.rcode
 import msgspec
 import trio
+from dns.quic._common import UnexpectedEOF
 
 from . import probes, random
 from .errors import EXPECTED_ERRORS
@@ -260,6 +262,19 @@ async def _dot_exchange(
 
 
 class _DoqConnection(dns.quic.TrioQuicConnection):
+    async def make_stream(
+        self,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> dns.quic.TrioQuicStream:
+        if not self._connection.tls._early_data_offered:  # noqa: SLF001
+            return await super().make_stream(timeout)
+        if self._done:
+            raise UnexpectedEOF
+        stream_id = self._connection.get_next_available_stream_id(False)  # noqa: FBT003
+        stream = dns.quic.TrioQuicStream(self, stream_id)
+        self._streams[stream_id] = stream
+        return stream
+
     async def run(self) -> None:
         try:
             await super().run()
@@ -272,23 +287,31 @@ class _DoqConnection(dns.quic.TrioQuicConnection):
 
 
 class _DoqManager(dns.quic.TrioQuicManager):
-    def __init__(self, nursery: trio.Nursery, server_name: str | None = None) -> None:
-        super().__init__(nursery, verify_mode=False, server_name=server_name)
+    def __init__(
+        self,
+        nursery: trio.Nursery,
+        server_name: str | None = None,
+        *,
+        h3: bool = False,
+    ) -> None:
+        super().__init__(nursery, verify_mode=False, server_name=server_name, h3=h3)
         self._connection_factory = _DoqConnection
 
 
-def _doq_key(address: str, port: int) -> str:
-    return f"{address}:{port}"
+def _doq_key(address: str, port: int, *, h3: bool = False) -> str:
+    return f"{address}:{port}:{'h3' if h3 else 'doq'}"
 
 
 def _doq_connection(
     address: str,
     port: int = 853,
     server_name: str | None = None,
+    *,
+    h3: bool = False,
 ) -> dns.quic.TrioQuicConnection:
-    key = _doq_key(address, port)
+    key = _doq_key(address, port, h3=h3)
     if key not in STATE.doq_managers:
-        manager = _DoqManager(STATE.runtime.nursery, server_name)
+        manager = _DoqManager(STATE.runtime.nursery, server_name, h3=h3)
         connection = manager.connect(address, port)
         STATE.doq_managers[key] = DoqSession(manager, connection)
     return STATE.doq_managers[key].connection
@@ -298,16 +321,21 @@ def retained_doq_connection(
     address: str,
     port: int = 853,
     server_name: str | None = None,
+    *,
+    h3: bool = False,
 ) -> dns.quic.TrioQuicConnection:
     """Return a retained DoQ connection for an upstream endpoint."""
-    return _doq_connection(address, port, server_name)
+    return _doq_connection(address, port, server_name, h3=h3)
 
 
 async def close_encrypted_sessions() -> None:
     """Close all retained DoQ sessions."""
+    from . import forward  # noqa: PLC0415
+
     for session in list(STATE.doq_managers.values()):
         await session.manager.__aexit__(None, None, None)
     STATE.doq_managers.clear()
+    await forward.close_encrypted_sessions()
 
 
 async def _doq_exchange(
@@ -338,7 +366,7 @@ async def _doq_exchange(
     except EXPECTED_ERRORS as exc:
         key = _doq_key(address, 853)
         if key in STATE.doq_managers:
-            session = STATE.doq_managers.pop(key)
+            session = STATE.doq_managers[key]
             await session.connection.close()
         _record_failure(
             address,

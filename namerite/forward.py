@@ -5,8 +5,9 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import socket
+import ssl
 import time
-from typing import NoReturn
+from typing import NoReturn, Self
 from urllib.parse import urlsplit
 
 import dns.asyncquery
@@ -45,7 +46,49 @@ class Upstream(msgspec.Struct, frozen=True):
     path: str = "/dns-query"
 
 
-CONFIG: dict[str, object] = {"upstreams": [], "health": {}}
+CONFIG: dict[str, object] = {"upstreams": [], "health": {}, "dot_connections": {}}
+
+
+class _RetainedStream(msgspec.Struct):
+    stream: object
+
+    async def sendall(self, data: bytes, timeout: float | None) -> None:  # noqa: ASYNC109
+        if timeout is None:
+            await self.stream.send_all(data)
+        else:
+            with trio.fail_after(timeout):
+                await self.stream.send_all(data)
+
+    async def recv(self, size: int, timeout: float | None) -> bytes:  # noqa: ASYNC109
+        if timeout is None:
+            return await self.stream.receive_some(size)
+        with trio.fail_after(timeout):
+            return await self.stream.receive_some(size)
+
+    async def close(self) -> None:
+        await self.stream.aclose()
+
+    async def getpeername(self) -> tuple:
+        return self.stream.transport_stream.socket.getpeername()
+
+    async def getsockname(self) -> tuple:
+        return self.stream.transport_stream.socket.getsockname()
+
+    async def getpeercert(self, _timeout: float | None) -> object:
+        return getattr(self.stream, "certificate", None)
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        await self.close()
+
+
+class DotSession(msgspec.Struct):
+    """A retained DoT stream and its query lock."""
+
+    stream: _RetainedStream
+    lock: trio.Lock
 
 
 def _error(message: str) -> NoReturn:
@@ -169,6 +212,29 @@ def _http_sync(
         raise UpstreamError(str(exc) or type(exc).__name__) from exc
 
 
+async def _dot_connection(address: str, upstream: Upstream) -> DotSession:
+    key = (address, upstream.port)
+    sessions = CONFIG.setdefault("dot_connections", {})
+    if key not in sessions:
+        context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        stream = await trio.open_ssl_over_tcp_stream(
+            address,
+            upstream.port,
+            ssl_context=context,
+        )
+        sessions[key] = DotSession(_RetainedStream(stream), trio.Lock())
+    return sessions[key]
+
+
+async def _close_dot_session(key: tuple[str, int], session: DotSession) -> None:
+    sessions = CONFIG.setdefault("dot_connections", {})
+    if sessions.get(key) is session:
+        sessions.pop(key, None)
+    await session.stream.close()
+
+
 async def _endpoint(
     query: dns.message.Message,
     upstream: Upstream,
@@ -196,15 +262,20 @@ async def _endpoint(
             )
     elif upstream.protocol == "dot":
         STATE.stats["upstream_dot_queries"] += 1
-        response = await dns.asyncquery.tls(
-            query,
-            address,
-            port=upstream.port,
-            timeout=timeout,
-            one_rr_per_rrset=True,
-            server_hostname=None,
-            verify=False,
-        )
+        session = await _dot_connection(address, upstream)
+        try:
+            async with session.lock:
+                response = await dns.asyncquery.tls(
+                    query,
+                    address,
+                    port=upstream.port,
+                    timeout=timeout,
+                    one_rr_per_rrset=True,
+                    sock=session.stream,
+                )
+        except EXPECTED_ERRORS:
+            await _close_dot_session((address, upstream.port), session)
+            raise
     elif upstream.protocol == "doq":
         STATE.stats["upstream_doq_queries"] += 1
         response = await dns.asyncquery.quic(
@@ -231,7 +302,12 @@ async def _endpoint(
             path=upstream.path,
             timeout=timeout,
             one_rr_per_rrset=True,
-            verify=False,
+            client=transport.retained_doq_connection(
+                upstream.host,
+                upstream.port,
+                server_name=upstream.host,
+                h3=True,
+            ),
         )
     else:
         STATE.stats["upstream_doh_queries"] += 1
@@ -385,3 +461,11 @@ async def query(key: QueryKey, context: ResolutionContext) -> ResolutionResult:
         raise last_error
     msg = "all recursive upstreams are backing off"
     raise UpstreamError(msg)
+
+
+async def close_encrypted_sessions() -> None:
+    """Close all retained DoT streams."""
+    sessions = CONFIG.setdefault("dot_connections", {})
+    for session in list(sessions.values()):
+        await session.stream.close()
+    sessions.clear()

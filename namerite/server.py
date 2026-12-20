@@ -46,6 +46,7 @@ _IPV6_PKTINFO = getattr(socket, "IPV6_PKTINFO", 50)
 _IP_RECVPKTINFO = getattr(socket, "IP_RECVPKTINFO", 25)
 _IP_PKTINFO = getattr(socket, "IP_PKTINFO", 8)
 _SUPPORTS_PKTINFO = hasattr(socket.socket, "recvmsg")
+_UDP_WRITE_LOCK = trio.Lock()
 
 
 class ListenError(Exception):
@@ -217,13 +218,14 @@ async def _send_udp_response(
 ) -> None:
     try:
         if packet_info is not None and _SUPPORTS_PKTINFO:
-            await trio.lowlevel.wait_writable(sock)
             ancillary = [packet_info]
-            raw = _raw_socket(sock)
-            try:
-                raw.sendmsg([response_wire], ancillary, 0, address)
-            finally:
-                raw.detach()
+            async with _UDP_WRITE_LOCK:
+                await trio.lowlevel.wait_writable(sock)
+                raw = _raw_socket(sock)
+                try:
+                    raw.sendmsg([response_wire], ancillary, 0, address)
+                finally:
+                    raw.detach()
         else:
             await sock.sendto(response_wire, address)
         STATE.stats["udp_responses"] += 1

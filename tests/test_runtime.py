@@ -920,3 +920,49 @@ async def test_udp_socket_enables_packet_info(monkeypatch, host, family, level, 
     monkeypatch.setattr(server.trio.socket, "socket", lambda *_args, **_kwargs: Sock())
     await server._udp_socket(host, 53)
     assert (level, option, 1) in options
+
+
+@pytest.mark.trio
+async def test_udp_writes_are_serialized(monkeypatch):
+    active = 0
+
+    async def wait_writable(_sock):
+        nonlocal active
+        active += 1
+        if active > 1:
+            raise RuntimeError("concurrent UDP writers")
+        await trio.sleep(0.01)
+        active -= 1
+
+    class Raw:
+        def __init__(self):
+            self.sent = 0
+
+        def detach(self):
+            pass
+
+        def sendmsg(self, *_args):
+            self.sent += 1
+
+    class Sock:
+        def fileno(self):
+            return 1
+
+    raw = Raw()
+    sock = Sock()
+    packet_info = (socket.IPPROTO_IPV6, server._IPV6_PKTINFO, b"info")
+    monkeypatch.setattr(server, "_SUPPORTS_PKTINFO", True)
+    monkeypatch.setattr(server.socket, "socket", lambda fileno: raw)
+    monkeypatch.setattr(server.trio.lowlevel, "wait_writable", wait_writable)
+    async with trio.open_nursery() as nursery:
+        for _ in range(2):
+            nursery.start_soon(
+                server._send_udp_response,
+                sock,
+                ("::1", 12345),
+                access.AccessEvent(None, 0.0, None),
+                b"response",
+                packet_info,
+            )
+    assert raw.sent == 2
+    assert active == 0
