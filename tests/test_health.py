@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock
 
 import dns.message
@@ -25,11 +26,12 @@ def result_for(upstream):
 
 
 @pytest.mark.trio
-async def test_health_delay_transitions(monkeypatch):
+async def test_health_delay_transitions(monkeypatch, caplog):
     upstream = forward.Upstream("https", "one.test", 443)
     forward.configure(upstream.host)
     key = QueryKey.make("example.test", "A")
     assert resolver._candidate_health(upstream).delay == 4.0
+    caplog.set_level(logging.INFO, logger=resolver.logger.name)
     async with runtime():
         monkeypatch.setattr(
             forward, "query_one", AsyncMock(side_effect=trio.TooSlowError)
@@ -37,6 +39,15 @@ async def test_health_delay_transitions(monkeypatch):
         with pytest.raises(trio.TooSlowError):
             await resolver._resolve_candidate(upstream, key, resolution_context())
         assert resolver._candidate_health(upstream).delay == 0.0
+        messages = [
+            record.message for record in caplog.records if "🩺" in record.message
+        ]
+        assert messages == ["🩺 Resolver one.test dead (will keep trying)"]
+        with pytest.raises(trio.TooSlowError):
+            await resolver._resolve_candidate(upstream, key, resolution_context())
+        assert not [
+            record.message for record in caplog.records if "🩺" in record.message
+        ][1:]
 
         resolver._candidate_health(upstream).delay = 4.0
 
@@ -53,6 +64,15 @@ async def test_health_delay_transitions(monkeypatch):
         result = await resolver._resolve_candidate(upstream, key, resolution_context())
         assert result.trace[0].address == "one.test"
         assert resolver._candidate_health(upstream).delay == 4.0
+        messages = [
+            record.message for record in caplog.records if "🩺" in record.message
+        ]
+        assert messages == [
+            "🩺 Resolver one.test dead (will keep trying)",
+            "🩺 Resolver one.test recovered",
+        ]
+        await resolver._resolve_candidate(upstream, key, resolution_context())
+        assert len(messages) == 2
 
 
 @pytest.mark.trio

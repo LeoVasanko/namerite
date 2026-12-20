@@ -67,6 +67,7 @@ logger = logging.getLogger(__name__)
 
 DNSSEC = True
 CLIENT_TIMEOUT = 10.0
+HEALTHY_DELAY = 4.0
 CACHE_HIT_DECAY = 0.99
 CACHE_STATS_REQUESTS = 100
 MAX_RESOLUTION_STEPS = 64
@@ -654,6 +655,17 @@ def _candidate_health(upstream: forward.Upstream) -> ResolverHealth:
     return STATE.resolver_health.setdefault(upstream, ResolverHealth())
 
 
+def _candidate_health_delay(upstream: forward.Upstream, delay: float) -> None:
+    health = _candidate_health(upstream)
+    if health.delay == delay:
+        return
+    health.delay = delay
+    if delay == 0.0:
+        logger.info("🩺 Resolver %s dead (will keep trying)", upstream.host)
+    elif delay == HEALTHY_DELAY:
+        logger.info("🩺 Resolver %s recovered", upstream.host)
+
+
 def _candidate_failed(upstream: forward.Upstream, error: BaseException) -> None:
     health = _candidate_health(upstream)
     message = str(error) or type(error).__name__
@@ -670,9 +682,9 @@ def _candidate_failed(upstream: forward.Upstream, error: BaseException) -> None:
         or "TooSlowError" in message
         or "timed out" in message
     ):
-        health.delay = 0.0
+        _candidate_health_delay(upstream, 0.0)
     else:
-        health.delay = max(0.0, health.delay - 0.5)
+        _candidate_health_delay(upstream, max(0.0, health.delay - 0.5))
 
 
 async def _run_candidate(  # noqa: PLR0913,PLR0917
@@ -788,7 +800,7 @@ async def _resolve_candidate(
     except EXPECTED_ERRORS as exc:
         _candidate_failed(upstream, exc)
         raise
-    _candidate_health(upstream).delay = 4.0
+    _candidate_health_delay(upstream, HEALTHY_DELAY)
     return result
 
 

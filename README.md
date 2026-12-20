@@ -82,9 +82,11 @@ namerite -r http://127.0.0.1:1053/dns-query
 Repeat `-r` to configure multiple methods. Each method is limited to 4 seconds
 before advancing to the next, within the 10-second client budget. Successful
 responses reset the next-method delay to 4 seconds, timeouts reduce it to zero,
-and other errors reduce it gradually. A failed method starts the next one
-immediately; a successful method still lets later methods finish so their answers
-and health state are updated. Local iterative resolution uses a 0.1-second delay
+and other errors reduce it gradually. Transitions to zero log `🩺 Resolver NAME
+dead (will keep trying)`, and transitions back to four seconds log
+`🩺 Resolver NAME recovered`. A failed method starts the next one immediately; a
+successful method still lets later methods finish so their answers and health
+state are updated. Local iterative resolution uses a 0.1-second delay
 between alternative authoritative attempts:
 
 ```sh
