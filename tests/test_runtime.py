@@ -11,7 +11,7 @@ import time
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import dns.message
 import dns.name
@@ -684,12 +684,15 @@ async def test_bind_errors_are_aggregated(monkeypatch):
     async def tcp_failure(*_, **__):
         raise OSError("TCP busy")
 
+    notify_ready = Mock()
     monkeypatch.setattr(server, "LISTEN_ADDRESSES", ("0.0.0.0",))
     monkeypatch.setattr(server, "_udp_socket", udp_failure)
     monkeypatch.setattr(server.trio, "open_tcp_listeners", tcp_failure)
     monkeypatch.setattr(server.doq, "listener_socket", lambda _: FailingSocket())
+    monkeypatch.setattr(server.systemd, "notify_ready", notify_ready)
     with pytest.raises(server.ListenError) as error:
         await server.serve(https=True, high_ports=True)
+    notify_ready.assert_not_called()
     message = str(error.value)
     for port in (1053, 1853, 1443):
         for protocol in ("tcp", "udp"):

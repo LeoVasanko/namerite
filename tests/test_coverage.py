@@ -6,7 +6,7 @@ import socket
 import sys
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import dns.dnssec
 import dns.flags
@@ -583,7 +583,10 @@ async def test_tcp_framing_and_dot_failure(monkeypatch):
 
 @pytest.mark.trio
 async def test_serve_empty_shutdown(monkeypatch):
+    notify_ready = Mock()
     monkeypatch.setattr(server.maintenance, "run", AsyncMock())
     monkeypatch.setattr(server.trio, "sleep_forever", AsyncMock())
+    monkeypatch.setattr(server.systemd, "notify_ready", notify_ready)
     monkeypatch.setattr(server, "LISTEN_ADDRESSES", ())
     await server.serve()
+    notify_ready.assert_called_once_with()

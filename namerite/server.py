@@ -19,7 +19,7 @@ import dns.rdatatype
 import msgspec
 import trio
 
-from . import access, adblock, doh, doq, maintenance, resolver, tls, transport
+from . import access, adblock, doh, doq, maintenance, resolver, systemd, tls, transport
 from .errors import EXPECTED_ERRORS
 from .model import (
     QueryKey,
@@ -606,6 +606,7 @@ async def serve(
                     configuration if port == encrypted_port else https_configuration
                 )
                 nursery.start_soon(doq.serve_listener, host, selected, sock)
+            systemd.notify_ready()
             await trio.sleep_forever()
     finally:
         await transport.close_encrypted_sessions()
