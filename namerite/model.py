@@ -39,6 +39,7 @@ class ResolutionOptions(msgspec.Struct, frozen=True):
     force_refresh: bool = False
     dnssec: bool | None = None
     validation_depth: int = 0
+    allow_forward: bool = True
 
 
 class RecordSource(msgspec.Struct, frozen=True):
@@ -107,6 +108,7 @@ class FlightKey(msgspec.Struct, frozen=True, cache_hash=True):
     key: QueryKey
     dnssec: bool
     force_refresh: bool
+    allow_forward: bool = True
 
 
 class EndpointKey(msgspec.Struct, frozen=True, cache_hash=True):
@@ -312,6 +314,7 @@ class ResolutionContext(msgspec.Struct):
     dnssec: bool = False
     validation_depth: int = 0
     trace: list[UpstreamStep] = []
+    allow_forward: bool = True
 
     def remaining(self) -> float:
         """Return seconds remaining before the deadline."""

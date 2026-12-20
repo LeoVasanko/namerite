@@ -53,9 +53,10 @@ uv tool install namerite
 
 ## Recursive upstream
 
-Use `-r` or `--resolver` to try a recursive upstream before iterative
-resolution. If it cannot be reached or returns an error, Namerite falls back
-to iterative resolution:
+Use `-r` or `--resolver` to specify ordered resolution methods. Without any
+`-r`, Namerite resolves iteratively itself. Once any method is configured, only
+those methods are tried; add `-r local` where local iterative resolution should
+participate:
 
 ```sh
 namerite -r 1.1.1.1
@@ -78,12 +79,19 @@ Use HTTP for a plaintext DoH listener on another Namerite instance:
 namerite -r http://127.0.0.1:1053/dns-query
 ```
 
-Repeat `-r` to configure multiple upstreams. They are tried in order, and
-failing upstreams back off temporarily before being tried again:
+Repeat `-r` to configure multiple methods. Each method is limited to 4 seconds
+before advancing to the next, within the 10-second client budget. Local
+iterative resolution uses a 0.1-second delay between alternative authoritative
+attempts:
 
 ```sh
-namerite -r 1.1.1.1 -r 9.9.9.9
+namerite -r zi.fi -r local -r cloudflare
 ```
+
+Special aliases are `local` for the built-in iterative resolver, `google` for
+`https://dns.google/dns-query`, `cloudflare` for
+`https://cloudflare-dns.com/dns-query`, and `quad9` for
+`https://dns.quad9.net/dns-query`.
 
 A missing HTTP or HTTPS path defaults to `/dns-query`. An explicit trailing
 slash is preserved as the root path.

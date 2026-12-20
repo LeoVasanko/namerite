@@ -131,6 +131,24 @@ async def test_timeout_uses_only_access_log_with_diagnostic(monkeypatch, caplog)
 
 
 @pytest.mark.trio
+async def test_dnssec_nested_queries_keep_locality(monkeypatch):
+    context = resolution_context(dnssec=True)
+    context.allow_forward = False
+    STATE.trust_anchors[dns.name.root] = ()
+    resolve = AsyncMock(return_value=ResolutionResult(QueryKey.make(".", "DNSKEY"), 0))
+    monkeypatch.setattr(dnssec.resolver, "resolve_query", resolve)
+    monkeypatch.setattr(
+        dnssec,
+        "_dnskey_from_result",
+        lambda result, zone: rrset(zone, "DNSKEY", "1 2 3 AA=="),
+    )
+    monkeypatch.setattr(dnssec, "_match_ds_keys", lambda *args: frozenset())
+    monkeypatch.setattr(dnssec, "_validate_signature", lambda *args: 0.0)
+    await dnssec.zone_security(dns.name.root, context)
+    assert not resolve.await_args.kwargs["options"].allow_forward
+
+
+@pytest.mark.trio
 async def test_transport_failures_and_exact_eof():
     async with runtime() as nursery:
         authority = await LocalAuthoritative(lambda _: None).start(nursery)

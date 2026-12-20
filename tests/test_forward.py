@@ -57,6 +57,12 @@ def test_upstream_parsing_and_cli_positions():
     assert forward._parse("https://1.1.1.1").path == "/dns-query"
     assert forward._parse("https://cloudflare-dns.com").path == "/dns-query"
     assert forward._parse("https://cloudflare-dns.com/").path == "/"
+    assert forward._parse("local") == forward.LOCAL_UPSTREAM
+    assert forward._parse("google") == forward.Upstream("https", "dns.google", 443)
+    assert forward._parse("cloudflare") == forward.Upstream(
+        "https", "cloudflare-dns.com", 443
+    )
+    assert forward._parse("quad9") == forward.Upstream("https", "dns.quad9.net", 443)
     for argv in (
         ["-r", "1.1.1.1"],
         ["serve", "-r", "1.1.1.1"],
@@ -208,7 +214,7 @@ async def test_forward_protocols(kind, monkeypatch):
 
 @pytest.mark.trio
 async def test_forward_falls_back_to_iterative():
-    forward.configure(f"dns://127.0.0.1:{free_port()}")
+    forward.configure([f"dns://127.0.0.1:{free_port()}", "local"])
     forward.FORWARD_TIMEOUT = 0.05
     async with runtime() as nursery:
         authority = await LocalAuthoritative().start(nursery)
@@ -224,17 +230,59 @@ async def test_total_failure_preserves_upstream_trace(monkeypatch):
     forward.configure("https://zi.fi")
     monkeypatch.setattr(forward, "_addresses", AsyncMock(return_value=["192.0.2.1"]))
     monkeypatch.setattr(forward, "_endpoint", AsyncMock(side_effect=trio.TooSlowError))
-    monkeypatch.setattr(
-        resolver,
-        "_iterate",
-        AsyncMock(side_effect=UpstreamError("fallback failed")),
-    )
+    iterate = AsyncMock(side_effect=UpstreamError("fallback failed"))
+    monkeypatch.setattr(resolver, "_iterate", iterate)
     query = dns.message.make_query("example.test", "A")
     async with runtime():
         response, result = await server.handle_request(query, tcp=False)
     assert response.rcode() == dns.rcode.SERVFAIL
     assert result.diagnostic == "timeout"
     assert result.trace == (UpstreamStep("zi.fi", "h3", None, None),)
+    assert iterate.await_count == 0
+
+
+@pytest.mark.trio
+async def test_local_only_failure(monkeypatch):
+    forward.configure("local")
+    monkeypatch.setattr(
+        resolver,
+        "_iterate",
+        AsyncMock(side_effect=UpstreamError("local failed")),
+    )
+    with pytest.raises(UpstreamError, match="local failed"):
+        await resolver._resolve(
+            QueryKey.make("example.test", "A"), resolution_context()
+        )
+
+
+@pytest.mark.trio
+async def test_local_candidate_order_and_dnssec_locality(monkeypatch):
+    forward.configure(["local", "https://zi.fi"])
+    key = QueryKey.make("example.test", "A")
+    context = resolution_context()
+    seen = []
+
+    async def iterate(key, context):
+        seen.append(context.allow_forward)
+        raise UpstreamError("local failed")
+
+    remote = ResolutionResult(
+        key,
+        dns.rcode.NOERROR,
+        answers=(rrset(key.name, "A", "192.0.2.123"),),
+        raw=dns.message.Message(),
+        trace=(UpstreamStep("zi.fi", "h3", None, None),),
+    )
+    monkeypatch.setattr(resolver, "_iterate", iterate)
+    query_one = AsyncMock(return_value=remote)
+    monkeypatch.setattr(forward, "query_one", query_one)
+    result = await resolver._resolve(key, context)
+    assert seen == [False]
+    assert context.allow_forward
+    assert result.trace == remote.trace
+    assert query_one.await_args.args[0].host == "zi.fi"
+    context.allow_forward = False
+    assert resolver._candidates(context) == [forward.LOCAL_UPSTREAM]
 
 
 @pytest.mark.trio
@@ -267,7 +315,7 @@ async def test_forward_alias_result(monkeypatch):
         raw=dns.message.Message(),
         trace=(UpstreamStep("127.0.0.1", "udp", None, None),),
     )
-    monkeypatch.setattr(forward, "query", AsyncMock(side_effect=[first, second]))
+    monkeypatch.setattr(forward, "query_one", AsyncMock(side_effect=[first, second]))
     forward.configure("dns://127.0.0.1")
     async with runtime():
         result = await resolver.resolve_query(key.name, key.rdtype)

@@ -72,6 +72,12 @@ def _step(upstream: Upstream) -> UpstreamStep:
 
 
 CONFIG: dict[str, object] = {"upstreams": [], "health": {}}
+LOCAL_UPSTREAM = Upstream("local", "local", 0)
+SPECIAL_UPSTREAMS = {
+    "google": "https://dns.google/dns-query",
+    "cloudflare": "https://cloudflare-dns.com/dns-query",
+    "quad9": "https://dns.quad9.net/dns-query",
+}
 
 
 def _error(message: str) -> NoReturn:
@@ -107,6 +113,10 @@ def _plain_host(value: str) -> tuple[str, int]:
 
 
 def _parse(value: str) -> Upstream:
+    alias = value.lower()
+    if alias == "local":
+        return LOCAL_UPSTREAM
+    value = SPECIAL_UPSTREAMS.get(alias, value)
     if "://" not in value:
         if "/" in value:
             value = f"https://{value}"
@@ -354,33 +364,47 @@ async def _query_upstream(
     raise last_error
 
 
-async def query(key: QueryKey, context: ResolutionContext) -> ResolutionResult:
-    """Resolve one query through the configured recursive upstreams."""
-    if not CONFIG.get("upstreams"):
-        msg = "no recursive upstream configured"
-        raise RuntimeError(msg)
+async def query_one(
+    upstream: Upstream,
+    key: QueryKey,
+    context: ResolutionContext,
+) -> ResolutionResult:
+    """Resolve one query through one recursive upstream."""
     query = make_upstream_query(key)
     query.flags |= dns.flags.RD | dns.flags.AD
     health = CONFIG.setdefault("health", {})
+    failures, backoff_until = health.get(upstream, (0, 0.0))
+    if backoff_until > time.monotonic():
+        msg = "recursive upstream is backing off"
+        raise UpstreamError(msg, trace=(_step(upstream),))
+    try:
+        result = await _query_upstream(key, query, upstream, context)
+    except EXPECTED_ERRORS as exc:
+        failures += 1
+        delay = min(60.0, 2.0 ** min(failures, 6))
+        health[upstream] = (failures, time.monotonic() + delay)
+        raise error_with_trace(exc, (_step(upstream),)) from exc
+    health.pop(upstream, None)
+    return result
+
+
+async def query(key: QueryKey, context: ResolutionContext) -> ResolutionResult:
+    """Resolve one query through the configured recursive upstreams."""
+    upstreams = [
+        upstream
+        for upstream in CONFIG.get("upstreams", [])
+        if upstream.protocol != "local"
+    ]
+    if not upstreams:
+        msg = "no recursive upstream configured"
+        raise RuntimeError(msg)
     last_error = None
-    for upstream in CONFIG["upstreams"]:
-        failures, backoff_until = health.get(upstream, (0, 0.0))
-        if backoff_until > time.monotonic():
-            continue
+    for upstream in upstreams:
         try:
-            result = await _query_upstream(key, query, upstream, context)
+            return await query_one(upstream, key, context)
         except EXPECTED_ERRORS as exc:
-            failures += 1
-            delay = min(60.0, 2.0 ** min(failures, 6))
-            health[upstream] = (failures, time.monotonic() + delay)
-            last_error = error_with_trace(exc, (_step(upstream),))
-            continue
-        health.pop(upstream, None)
-        return result
-    if last_error is not None:
-        raise last_error
-    msg = "all recursive upstreams are backing off"
-    raise UpstreamError(msg, trace=(_step(CONFIG["upstreams"][0]),))
+            last_error = exc
+    raise last_error
 
 
 async def close_encrypted_sessions() -> None:

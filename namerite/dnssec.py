@@ -287,6 +287,7 @@ async def zone_security(
                 force_refresh=True,
                 dnssec=False,
                 validation_depth=context.validation_depth + 1,
+                allow_forward=context.allow_forward,
             ),
         )
         dnskey = _dnskey_from_result(result, zone)
@@ -306,6 +307,7 @@ async def zone_security(
             msgspec.structs.replace(
                 context,
                 validation_depth=context.validation_depth + 1,
+                allow_forward=context.allow_forward,
             ),
         )
         if parent.status == "insecure":
@@ -325,6 +327,7 @@ async def zone_security(
                     force_refresh=True,
                     dnssec=False,
                     validation_depth=context.validation_depth + 1,
+                    allow_forward=context.allow_forward,
                 ),
             )
             ds_entry = _ds_from_result(ds_result, zone)
@@ -358,6 +361,7 @@ async def zone_security(
                         force_refresh=True,
                         dnssec=False,
                         validation_depth=context.validation_depth + 1,
+                        allow_forward=context.allow_forward,
                     ),
                 )
                 dnskey = _dnskey_from_result(dnskey_result, zone)

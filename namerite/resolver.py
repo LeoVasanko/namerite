@@ -643,7 +643,28 @@ async def _iterate(key: QueryKey, context: ResolutionContext) -> ResolutionResul
     raise ResolutionLimitError(msg)
 
 
-async def _resolve(  # noqa: C901
+def _candidates(context: ResolutionContext) -> list[forward.Upstream]:
+    if not context.allow_forward:
+        return [forward.LOCAL_UPSTREAM]
+    return forward.CONFIG.get("upstreams") or [forward.LOCAL_UPSTREAM]
+
+
+async def _resolve_candidate(
+    upstream: forward.Upstream,
+    key: QueryKey,
+    context: ResolutionContext,
+) -> ResolutionResult:
+    if upstream.protocol == "local":
+        allow_forward = context.allow_forward
+        context.allow_forward = False
+        try:
+            return await _iterate(key, context)
+        finally:
+            context.allow_forward = allow_forward
+    return await forward.query_one(upstream, key, context)
+
+
+async def _resolve(  # noqa: C901,PLR0912
     key: QueryKey,
     context: ResolutionContext,
     *,
@@ -684,29 +705,22 @@ async def _resolve(  # noqa: C901
                     ),
                 )
             )
-        if result is None and forward.CONFIG.get("upstreams"):
-            try:
-                result = await forward.query(current, context)
-            except EXPECTED_ERRORS as exc:
-                forward_error = exc
-                logger.debug(
-                    "recursive upstream %s failed for %s %s: %s",
-                    ", ".join(
-                        upstream.host for upstream in forward.CONFIG["upstreams"]
-                    ),
-                    current.name,
-                    current.type_name,
-                    str(exc) or type(exc).__name__,
-                )
-            else:
-                forward_error = None
         if result is None:
-            try:
-                result = await _iterate(current, context)
-            except EXPECTED_ERRORS:
-                if forward_error is not None:
-                    raise forward_error from None
-                raise
+            local_error = None
+            for upstream in _candidates(context):
+                try:
+                    result = await _resolve_candidate(upstream, current, context)
+                except EXPECTED_ERRORS as exc:
+                    if upstream.protocol == "local":
+                        local_error = exc
+                    else:
+                        forward_error = exc
+                    continue
+                else:
+                    forward_error = local_error = None
+                    break
+            if result is None:
+                raise (forward_error or local_error) from None
         collected.extend(result.answers)
         blocked = adblock.blocked_result(key, tuple(collected))
         if blocked is not None:
@@ -777,6 +791,7 @@ async def _run_flight(
     context = _context(purpose)
     context.dnssec = use_dnssec
     context.validation_depth = validation_depth
+    context.allow_forward = flight_key.allow_forward
     try:
         await _complete_flight(
             key,
@@ -842,7 +857,12 @@ async def resolve_query(  # noqa: C901
         if options.purpose == "client":
             _touch_result(cached)
         return cached
-    flight_key = FlightKey(key, use_dnssec, options.force_refresh)
+    flight_key = FlightKey(
+        key,
+        use_dnssec,
+        options.force_refresh,
+        options.allow_forward,
+    )
     _record_resolution(cache_coverage)
     flight = STATE.inflight.get(flight_key)
     if flight is None:
