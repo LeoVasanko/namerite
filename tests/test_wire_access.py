@@ -14,7 +14,7 @@ import dns.rdatatype
 import dns.rrset
 
 from namerite import access, random, wire
-from namerite.model import QueryKey, ResolutionResult, UpstreamStep
+from namerite.model import QueryKey, ResolutionResult, RRsetData, UpstreamStep
 from tests.support import rrset
 
 
@@ -213,3 +213,52 @@ def test_refresh_access_log_omits_source_and_prints_ttl(caplog):
     assert "0.0.0.0" not in message
     assert "⟫ 192.0.2.1 TTL 300 ✅" in caplog.records[-1].message
     assert "cached" not in caplog.records[-1].message
+
+
+def test_mixed_covered_rrsig_rendering():
+    name = dns.name.from_text("search.brave.com.")
+    records = [
+        dns.rdata.from_text(
+            "IN",
+            "RRSIG",
+            "SOA 13 3 900 20350101000000 20250101000000 65126 search.brave.com. AA==",
+        ),
+        dns.rdata.from_text(
+            "IN",
+            "RRSIG",
+            "NSEC 13 3 86400 20350101000000 20250101000000 65126 search.brave.com. AA==",
+        ),
+    ]
+    entry = RRsetData.from_records(
+        name,
+        dns.rdataclass.IN,
+        dns.rdatatype.RRSIG,
+        [(record, 60) for record in records],
+        "test",
+    )
+    result = ResolutionResult(
+        QueryKey.make(name, "HTTPS"),
+        dns.rcode.NOERROR,
+        answers=(entry,),
+        authority=(entry,),
+    )
+    response = wire.build_response(
+        dns.message.make_query(name, "HTTPS", use_edns=True, want_dnssec=True),
+        result,
+        tcp=False,
+    )
+    assert not response.answer
+    assert not response.authority
+    response = wire.build_response(
+        dns.message.make_query(name, "RRSIG", use_edns=True, want_dnssec=True),
+        result,
+        tcp=False,
+    )
+    assert [rrset.covers for rrset in response.answer] == [
+        dns.rdatatype.SOA,
+        dns.rdatatype.NSEC,
+    ]
+    assert [rrset.covers for rrset in response.authority] == [
+        dns.rdatatype.SOA,
+        dns.rdatatype.NSEC,
+    ]

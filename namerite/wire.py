@@ -11,6 +11,7 @@ import dns.message
 import dns.name
 import dns.opcode
 import dns.rcode
+import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
 import dns.rdtypes.ANY.HINFO
@@ -101,14 +102,15 @@ def valid_response(query: dns.message.Message, response: dns.message.Message) ->
     return query.question[0].name.labels == response.question[0].name.labels
 
 
-def _signature_rrsets(
+def _covered_rrsets(
     entry: RRsetData,
+    records: tuple[dns.rdata.Rdata, ...],
     now: float,
     *,
     stale: bool,
 ) -> list[dns.rrset.RRset]:
     grouped = {}
-    for signature in entry.rrsigs:
+    for signature in records:
         grouped.setdefault(signature.type_covered, []).append(signature)
     rrsets = []
     for covered, signatures in grouped.items():
@@ -118,6 +120,26 @@ def _signature_rrsets(
         rrset.ttl = entry.remaining_ttl(now, stale=stale)
         rrsets.append(rrset)
     return rrsets
+
+
+def _signature_rrsets(
+    entry: RRsetData,
+    now: float,
+    *,
+    stale: bool,
+) -> list[dns.rrset.RRset]:
+    return _covered_rrsets(entry, entry.rrsigs, now, stale=stale)
+
+
+def _entry_rrsets(
+    entry: RRsetData,
+    now: float,
+    *,
+    stale: bool,
+) -> list[dns.rrset.RRset]:
+    if entry.rdtype == dns.rdatatype.RRSIG:
+        return _covered_rrsets(entry, entry.records, now, stale=stale)
+    return [entry.to_rrset(now, stale=stale)]
 
 
 def build_response(
@@ -144,9 +166,12 @@ def build_response(
             if (
                 entry.rdtype in {dns.rdatatype.NSEC, dns.rdatatype.NSEC3}
                 and not wants_dnssec
+            ) or (
+                entry.rdtype == dns.rdatatype.RRSIG
+                and query.question[0].rdtype != dns.rdatatype.RRSIG
             ):
                 continue
-            rendered.append(entry.to_rrset(now, stale=result.stale))
+            rendered.extend(_entry_rrsets(entry, now, stale=result.stale))
             if wants_dnssec:
                 rendered.extend(_signature_rrsets(entry, now, stale=result.stale))
         return rendered

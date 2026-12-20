@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "namerite"
 dynamic = ["version"]
-description = "A caching iterative DNS resolver using Trio"
+description = "A caching, recursive and adblocking DNS proxy with DoT/DoH/DoQ"
 readme = "README.md"
 authors = [
     {name = "Leo Vasanko"},
