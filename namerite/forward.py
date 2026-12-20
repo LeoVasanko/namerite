@@ -24,6 +24,7 @@ from .model import (
     ResolutionResult,
     UpstreamError,
     UpstreamStep,
+    error_with_trace,
 )
 from .state import STATE
 from .wire import collect_rrsets, make_upstream_query, valid_response
@@ -55,6 +56,19 @@ class Upstream(msgspec.Struct, frozen=True):
     def verify(self) -> bool:
         """Return whether TLS certificates should be authenticated."""
         return self.protocol in {"dot", "doq", "https"} and not self.is_ip
+
+
+def _step(upstream: Upstream) -> UpstreamStep:
+    return UpstreamStep(
+        upstream.host,
+        "h3"
+        if upstream.protocol == "https"
+        else "doh"
+        if upstream.protocol == "http"
+        else upstream.protocol,
+        None,
+        None,
+    )
 
 
 CONFIG: dict[str, object] = {"upstreams": [], "health": {}}
@@ -289,16 +303,7 @@ def _result(
         entry.validation = "secure" if secure else "insecure"
         store_rrset(entry, context.purpose)
     _negative(key, response, authority, context)
-    step = UpstreamStep(
-        upstream.host,
-        "h3"
-        if upstream.protocol == "https"
-        else "doh"
-        if upstream.protocol == "http"
-        else upstream.protocol,
-        None,
-        None,
-    )
+    step = _step(upstream)
     return ResolutionResult(
         key,
         response.rcode(),
@@ -368,14 +373,14 @@ async def query(key: QueryKey, context: ResolutionContext) -> ResolutionResult:
             failures += 1
             delay = min(60.0, 2.0 ** min(failures, 6))
             health[upstream] = (failures, time.monotonic() + delay)
-            last_error = exc
+            last_error = error_with_trace(exc, (_step(upstream),))
             continue
         health.pop(upstream, None)
         return result
     if last_error is not None:
         raise last_error
     msg = "all recursive upstreams are backing off"
-    raise UpstreamError(msg)
+    raise UpstreamError(msg, trace=(_step(CONFIG["upstreams"][0]),))
 
 
 async def close_encrypted_sessions() -> None:

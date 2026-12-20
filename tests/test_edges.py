@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import time
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,7 @@ from aioquic.h3.events import HeadersReceived as H3HeadersReceived
 from aioquic.quic.events import ConnectionTerminated, StreamDataReceived, StreamReset
 
 from namerite import (
+    access,
     cache,
     dnssec,
     doh,
@@ -39,6 +41,7 @@ from namerite.model import (
     ResolutionResult,
     UnexpectedResolutionError,
     UpstreamError,
+    UpstreamStep,
     ZoneSecurity,
 )
 from namerite.state import STATE
@@ -81,7 +84,8 @@ async def test_server_expected_and_unexpected_error_responses(monkeypatch, caplo
     )
     response, result = await server.handle_request(query, tcp=False)
     assert response.rcode() == dns.rcode.SERVFAIL
-    assert result is None
+    assert result.diagnostic == "offline"
+    assert "resolution failed" not in caplog.text
     monkeypatch.setattr(
         resolver,
         "resolve_query",
@@ -94,6 +98,36 @@ async def test_server_expected_and_unexpected_error_responses(monkeypatch, caplo
     _, result = await server.handle_request(query, tcp=False)
     assert result.unexpected_error
     assert "already logged" not in caplog.text
+
+
+@pytest.mark.trio
+async def test_timeout_uses_only_access_log_with_diagnostic(monkeypatch, caplog):
+    key = QueryKey.make("_dns.resolver.arpa", "SVCB")
+    query = dns.message.make_query(key.name, key.rdtype)
+    step = UpstreamStep("199.7.83.42", "udp", dns.name.root, None)
+    error = UpstreamError("199.7.83.42/udp: TooSlowError", trace=(step,))
+    monkeypatch.setattr(resolver, "resolve_query", AsyncMock(side_effect=error))
+    response, result = await server.handle_request(query, tcp=False)
+    assert response.rcode() == dns.rcode.SERVFAIL
+    assert result.diagnostic == "timeout"
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="namerite.access"):
+        access.log(
+            "53u",
+            "127.0.0.1",
+            access.AccessEvent(
+                query,
+                time.monotonic() - 3.193,
+                result,
+                result.trace,
+            ),
+        )
+    message = caplog.records[-1].message
+    assert "199.7.83.42 ❌ timeout " in message
+    assert message.endswith("ms")
+    assert "⟫ -" not in message
+    assert "resolution failed" not in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 @pytest.mark.trio

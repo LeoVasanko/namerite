@@ -24,6 +24,7 @@ from .errors import EXPECTED_ERRORS
 from .model import (
     QueryKey,
     ResolutionResult,
+    ResolutionTimeoutError,
     UnexpectedResolutionError,
     UpstreamStep,
 )
@@ -94,6 +95,25 @@ async def _lookup_request(
     return resolver.cached_query(key.name, key.rdtype, key.rdclass)
 
 
+_TIMEOUT_ERRORS = (
+    ResolutionTimeoutError,
+    dns.exception.Timeout,
+    trio.TooSlowError,
+    TimeoutError,
+)
+
+
+def _error_diagnostic(error: Exception) -> str:
+    message = str(error) or type(error).__name__
+    if (
+        isinstance(error, _TIMEOUT_ERRORS)
+        or "TooSlowError" in message
+        or "timed out" in message
+    ):
+        return "timeout"
+    return message
+
+
 def _request_failure(
     query: dns.message.Message,
     key: QueryKey,
@@ -104,13 +124,12 @@ def _request_failure(
     failure_trace = tuple(trace or ()) or getattr(error, "trace", ())
     if trace is not None and not trace:
         trace.extend(failure_trace)
-    if isinstance(error, EXPECTED_ERRORS):
-        return error_response(query, dns.rcode.SERVFAIL), None
     return error_response(query, dns.rcode.SERVFAIL), ResolutionResult(
         key,
         dns.rcode.SERVFAIL,
         trace=failure_trace,
-        unexpected_error=True,
+        unexpected_error=not isinstance(error, EXPECTED_ERRORS),
+        diagnostic=_error_diagnostic(error),
     )
 
 
@@ -142,7 +161,6 @@ async def handle_request(
             )
         failure = exc
     except EXPECTED_ERRORS as exc:
-        logger.exception("resolution failed for %s %s", key.name, key.type_name)
         failure = exc
     except Exception as exc:
         logger.exception("unexpected error resolving %s %s", key.name, key.type_name)

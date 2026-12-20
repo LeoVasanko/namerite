@@ -70,6 +70,7 @@ def test_adblock_configure_aliases_urls_and_paths(tmp_path):
             "hagezi-pro++",
             "hagezi-ultimate",
             "adguard",
+            "pi-hole",
             "https://example.test/list",
             "https://example.test/list",
             str(local),
@@ -82,10 +83,12 @@ def test_adblock_configure_aliases_urls_and_paths(tmp_path):
         "hagezi-pro++",
         "hagezi-ultimate",
         "adguard",
+        "pi-hole",
         "https://example.test/list",
         str(local),
     ]
     assert sources[0].url == adblock.HAGEZI_URL
+    assert sources[5].url == adblock.SOURCE_URLS["pi-hole"]
     assert sources[-1].path == local
     with pytest.raises(ValueError):
         adblock.configure(" ")

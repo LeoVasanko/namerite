@@ -100,4 +100,4 @@ def result(key: QueryKey) -> ResolutionResult | None:
             *entries,
         )
         answers = (RRsetData.from_rrset(rrset, "hosts"),)
-    return ResolutionResult(key, dns.rcode.NOERROR, answers=answers)
+    return ResolutionResult(key, dns.rcode.NOERROR, answers=answers, hosts=True)

@@ -41,6 +41,7 @@ SOURCE_URLS = {
     "hagezi-pro++": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.plus.txt",
     "hagezi-ultimate": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/ultimate.txt",
     "adguard": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt",
+    "pi-hole": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
 }
 HAGEZI_URL = SOURCE_URLS["hagezi-normal"]
 REFRESH_INTERVAL = 3600.0

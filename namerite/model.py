@@ -292,6 +292,8 @@ class ResolutionResult(msgspec.Struct):
     trace: tuple[UpstreamStep, ...] = ()
     unexpected_error: bool = False
     blocked: bool = False
+    diagnostic: str | None = None
+    hosts: bool = False
 
     def secure_now(self) -> bool:
         """Return whether DNSSEC validation is currently secure."""
@@ -386,7 +388,7 @@ def error_with_trace(
 ) -> ResolutionError:
     """Attach an upstream trace to an exception."""
     if isinstance(error, ResolutionError):
-        error.trace = trace
+        error.trace = error.trace or trace
         return error
     wrapped = ResolutionError(str(error) or type(error).__name__, trace=trace)
     wrapped.__cause__ = error

@@ -143,7 +143,9 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
     else:
         status = "❌"
     resolution = (
-        "blocked"
+        "hosts"
+        if result is not None and result.hosts
+        else "blocked"
         if result is not None and result.blocked
         else "cached"
         if result is not None
@@ -152,6 +154,10 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
         and not result.unexpected_error
         else _chain(result, event.trace)
     )
+    if (
+        result is None or rcode not in {dns.rcode.NOERROR, dns.rcode.NXDOMAIN}
+    ) and resolution == "⟫ -":
+        resolution = f"⟫ {dns.rcode.to_text(rcode)}"
     elapsed = max(0, int((time.monotonic() - event.started) * 1000))
     parts = ["🔍", protocol] if source is not None else [protocol]
     if source is not None:
@@ -159,5 +165,8 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
     parts.extend((qtype, name, resolution))
     if event.ttl is not None:
         parts.append(f"TTL {event.ttl}")
-    parts.extend((status, f"{elapsed}ms"))
+    parts.append(status)
+    if result is not None and result.diagnostic is not None:
+        parts.append(result.diagnostic)
+    parts.append(f"{elapsed}ms")
     logger.info(" ".join(parts))

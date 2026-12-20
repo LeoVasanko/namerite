@@ -191,9 +191,22 @@ def test_access_sources_chains_and_statuses(caplog):
     assert "⟫ ns.root.test. ⟫ DoQ 192.0.2.2 ✅" in caplog.text
     assert "cached ✅" in caplog.text
     assert "cached ⚠️" in caplog.text
-    assert "⟫ - ❌" in caplog.text
-    assert "⟫ - 💣" in caplog.text
-    assert "? ? ⟫ - ❌" in caplog.text
+    assert "⟫ SERVFAIL ❌" in caplog.text
+    assert "⟫ SERVFAIL 💣" in caplog.text
+    assert "? ? ⟫ 400 ❌" in caplog.text
+
+
+def test_fixed_hosts_access_log_uses_hosts_status(caplog):
+    key = QueryKey.make("zi.fi", "A")
+    query = dns.message.make_query(key.name, key.rdtype)
+    result = ResolutionResult(key, dns.rcode.NOERROR, hosts=True)
+    with caplog.at_level(logging.INFO, logger="namerite.access"):
+        access.log(
+            "53u", "127.0.0.1", access.AccessEvent(query, time.monotonic(), result)
+        )
+    message = caplog.records[-1].message
+    assert "zi.fi. hosts ✅" in message
+    assert "blocked" not in message and "cached" not in message
 
 
 def test_refresh_access_log_omits_source_and_prints_ttl(caplog):

@@ -109,6 +109,7 @@ async def test_hosts_precede_adblock_cache_and_forwarding(tmp_path, monkeypatch)
         lambda *args: pytest.fail("cache ran before hosts"),
     )
     result = await resolver.resolve_query("fixed.test", "A")
+    assert result.hosts
     assert result.answers[0].records[0].address == "192.0.2.5"
     assert resolver.cached_query("fixed.test", "A").answers[0].records[0].address == (
         "192.0.2.5"

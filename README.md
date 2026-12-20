@@ -116,7 +116,8 @@ namerite --hosts /etc/namerite.hosts -r https://zi.fi
 
 Fixed-map answers are returned before adblock filtering, cache access, or other
 resolution. They are also used when bootstrapping recursive upstreams and HTTPX
-downloads.
+downloads. Access logs distinguish these responses as `hosts`, while blocklist
+matches remain `blocked`.
 
 Every 100 resolution requests, Namerite logs the number of cached items, the
 exponentially decayed cache hit percentage, and inbound and outbound request
@@ -132,9 +133,9 @@ namerite --adblock adguard
 ```
 
 Available aliases are `hagezi-light`, `hagezi-normal`, `hagezi-pro++`,
-`hagezi-ultimate`, and `adguard`. The legacy `hagezi` alias selects
-`hagezi-normal`. These download the corresponding HaGeZi adblock-format lists
-or `https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt`.
+`hagezi-ultimate`, `adguard`, and `pi-hole`. The legacy `hagezi` alias selects
+`hagezi-normal`. These download the corresponding HaGeZi lists, the AdGuard DNS
+filter, or the StevenBlack hosts list.
 
 Repeat the option to combine lists. A custom HTTP(S) URL or local file path can
 also be used:

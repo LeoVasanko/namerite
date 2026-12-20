@@ -14,7 +14,7 @@ import pytest
 import trio
 
 from namerite import __main__ as cli
-from namerite import forward, resolver, transport
+from namerite import forward, resolver, server, transport
 from namerite.model import (
     NegativeKey,
     QueryKey,
@@ -152,8 +152,9 @@ async def test_all_upstreams_backing_off():
     upstream = forward.Upstream("udp", "192.0.2.1", 53)
     forward.configure(upstream.host)
     forward.CONFIG.setdefault("health", {})[upstream] = (1, time.monotonic() + 60)
-    with pytest.raises(UpstreamError, match="backing off"):
+    with pytest.raises(UpstreamError, match="backing off") as error:
         await forward.query(QueryKey.make("example.test", "A"), resolution_context())
+    assert error.value.trace == (UpstreamStep("192.0.2.1", "udp", None, None),)
 
 
 @pytest.mark.trio
@@ -216,6 +217,24 @@ async def test_forward_falls_back_to_iterative():
         assert result.answers[0].records[0].address == "192.0.2.123"
         assert result.trace[0].address == "127.0.0.1"
         assert result.trace[0].protocol == "udp"
+
+
+@pytest.mark.trio
+async def test_total_failure_preserves_upstream_trace(monkeypatch):
+    forward.configure("https://zi.fi")
+    monkeypatch.setattr(forward, "_addresses", AsyncMock(return_value=["192.0.2.1"]))
+    monkeypatch.setattr(forward, "_endpoint", AsyncMock(side_effect=trio.TooSlowError))
+    monkeypatch.setattr(
+        resolver,
+        "_iterate",
+        AsyncMock(side_effect=UpstreamError("fallback failed")),
+    )
+    query = dns.message.make_query("example.test", "A")
+    async with runtime():
+        response, result = await server.handle_request(query, tcp=False)
+    assert response.rcode() == dns.rcode.SERVFAIL
+    assert result.diagnostic == "timeout"
+    assert result.trace == (UpstreamStep("zi.fi", "h3", None, None),)
 
 
 @pytest.mark.trio

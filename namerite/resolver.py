@@ -644,7 +644,7 @@ async def _iterate(key: QueryKey, context: ResolutionContext) -> ResolutionResul
     raise ResolutionLimitError(msg)
 
 
-async def _resolve(
+async def _resolve(  # noqa: C901
     key: QueryKey,
     context: ResolutionContext,
     *,
@@ -653,6 +653,7 @@ async def _resolve(
     collected: list[RRsetData] = []
     current = key
     seen: set[dns.name.Name] = set()
+    forward_error = None
 
     for _ in range(MAX_ALIASES + 1):
         if current.name in seen:
@@ -688,6 +689,7 @@ async def _resolve(
             try:
                 result = await forward.query(current, context)
             except EXPECTED_ERRORS as exc:
+                forward_error = exc
                 logger.debug(
                     "recursive upstream %s failed for %s %s: %s",
                     ", ".join(
@@ -697,8 +699,15 @@ async def _resolve(
                     current.type_name,
                     str(exc) or type(exc).__name__,
                 )
+            else:
+                forward_error = None
         if result is None:
-            result = await _iterate(current, context)
+            try:
+                result = await _iterate(current, context)
+            except EXPECTED_ERRORS:
+                if forward_error is not None:
+                    raise forward_error from None
+                raise
         collected.extend(result.answers)
         blocked = adblock.blocked_result(key, tuple(collected))
         if blocked is not None:
