@@ -71,8 +71,8 @@ def _step(upstream: Upstream) -> UpstreamStep:
     )
 
 
-CONFIG: dict[str, object] = {"upstreams": [], "health": {}}
 LOCAL_UPSTREAM = Upstream("local", "local", 0)
+CONFIG: dict[str, object] = {"upstreams": [LOCAL_UPSTREAM], "health": {}}
 SPECIAL_UPSTREAMS = {
     "google": "https://dns.google/dns-query",
     "cloudflare": "https://cloudflare-dns.com/dns-query",
@@ -150,7 +150,7 @@ def _parse(value: str) -> Upstream:
 def configure(value: str | list[str] | tuple[str, ...] | None) -> None:
     """Add recursive upstreams from their command-line representations."""
     if value is None:
-        CONFIG["upstreams"] = []
+        CONFIG["upstreams"] = [LOCAL_UPSTREAM]
         CONFIG["health"] = {}
         return
     values = [value] if isinstance(value, str) else value
@@ -324,6 +324,13 @@ def _result(
     )
 
 
+def _start_background(*args: object) -> None:
+    if STATE.runtime.nursery is not None:
+        STATE.runtime.nursery.start_soon(*args)
+    else:
+        trio.lowlevel.spawn_system_task(*args)
+
+
 async def _attempt(
     query: dns.message.Message,
     upstream: Upstream,
@@ -334,13 +341,19 @@ async def _attempt(
     try:
         response = await _endpoint(query, upstream, address, context)
     except EXPECTED_ERRORS as exc:
-        await send.send((False, exc, address))
+        send.send_nowait((False, exc, address))
+    except Exception as exc:  # noqa: BLE001
+        send.send_nowait((False, exc, address))
     else:
-        await send.send((True, response, address))
+        key = QueryKey(
+            query.question[0].name,
+            query.question[0].rdtype,
+            query.question[0].rdclass,
+        )
+        send.send_nowait((True, _result(key, response, upstream, context), address))
 
 
 async def _query_upstream(
-    key: QueryKey,
     query: dns.message.Message,
     upstream: Upstream,
     context: ResolutionContext,
@@ -351,16 +364,14 @@ async def _query_upstream(
         raise UpstreamError(msg)
     send, receive = trio.open_memory_channel(len(addresses))
     last_error = None
-    async with trio.open_nursery() as nursery:
-        for address in addresses:
-            nursery.start_soon(_attempt, query, upstream, address, context, send)
-        with trio.fail_after(min(FORWARD_TIMEOUT, context.remaining())):
-            for _ in addresses:
-                succeeded, payload, address = await receive.receive()
-                if succeeded:
-                    nursery.cancel_scope.cancel()
-                    return _result(key, payload, upstream, context)
-                last_error = payload
+    for address in addresses:
+        _start_background(_attempt, query, upstream, address, context, send)
+    with trio.fail_after(min(FORWARD_TIMEOUT, context.remaining())):
+        for _ in addresses:
+            succeeded, payload, address = await receive.receive()
+            if succeeded:
+                return payload
+            last_error = payload
     raise last_error
 
 
@@ -378,7 +389,7 @@ async def query_one(
         msg = "recursive upstream is backing off"
         raise UpstreamError(msg, trace=(_step(upstream),))
     try:
-        result = await _query_upstream(key, query, upstream, context)
+        result = await _query_upstream(query, upstream, context)
     except EXPECTED_ERRORS as exc:
         failures += 1
         delay = min(60.0, 2.0 ** min(failures, 6))

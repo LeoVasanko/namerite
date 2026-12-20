@@ -46,6 +46,7 @@ from .model import (
     ResolutionOptions,
     ResolutionResult,
     ResolutionTimeoutError,
+    ResolverHealth,
     RRsetData,
     UnexpectedResolutionError,
     UpstreamError,
@@ -643,6 +644,126 @@ async def _iterate(key: QueryKey, context: ResolutionContext) -> ResolutionResul
     raise ResolutionLimitError(msg)
 
 
+class _CandidateResult(msgspec.Struct):
+    upstream: forward.Upstream
+    result: ResolutionResult | None = None
+    error: BaseException | None = None
+
+
+def _candidate_health(upstream: forward.Upstream) -> ResolverHealth:
+    return STATE.resolver_health.setdefault(upstream, ResolverHealth())
+
+
+def _candidate_failed(upstream: forward.Upstream, error: BaseException) -> None:
+    health = _candidate_health(upstream)
+    message = str(error) or type(error).__name__
+    if (
+        isinstance(
+            error,
+            (
+                ResolutionTimeoutError,
+                dns.exception.Timeout,
+                trio.TooSlowError,
+                TimeoutError,
+            ),
+        )
+        or "TooSlowError" in message
+        or "timed out" in message
+    ):
+        health.delay = 0.0
+    else:
+        health.delay = max(0.0, health.delay - 0.5)
+
+
+async def _run_candidate(  # noqa: PLR0913,PLR0917
+    upstream: forward.Upstream,
+    key: QueryKey,
+    context: ResolutionContext,
+    send: trio.abc.SendChannel,
+    done: trio.Event,
+    outcome: _CandidateResult,
+) -> None:
+    try:
+        outcome.result = await _resolve_candidate(upstream, key, context)
+    except Exception as exc:  # noqa: BLE001
+        outcome.error = exc
+    finally:
+        send.send_nowait(outcome)
+        done.set()
+
+
+async def _schedule_candidates(
+    key: QueryKey,
+    context: ResolutionContext,
+    candidates: list[forward.Upstream],
+    send: trio.abc.SendChannel,
+) -> None:
+    with send:
+        async with trio.open_nursery() as nursery:
+            previous = None
+            previous_result = None
+            previous_delay = 0.0
+            previous_deadline = 0.0
+            for upstream in candidates:
+                if previous is not None:
+                    with trio.move_on_after(previous_delay) as delay_scope:
+                        await previous.wait()
+                    if (
+                        not delay_scope.cancelled_caught
+                        and previous_result.result is not None
+                    ):
+                        await trio.sleep(
+                            max(0.0, previous_deadline - trio.current_time()),
+                        )
+                previous_delay = _candidate_health(upstream).delay
+                previous_deadline = trio.current_time() + previous_delay
+                previous = trio.Event()
+                previous_result = _CandidateResult(upstream)
+                nursery.start_soon(
+                    _run_candidate,
+                    upstream,
+                    key,
+                    context,
+                    send,
+                    previous,
+                    previous_result,
+                )
+
+
+def _start_background(*args: object) -> None:
+    if STATE.runtime.nursery is not None:
+        STATE.runtime.nursery.start_soon(*args)
+    else:
+        trio.lowlevel.spawn_system_task(*args)
+
+
+async def _race_candidates(
+    key: QueryKey,
+    context: ResolutionContext,
+) -> ResolutionResult:
+    candidates = _candidates(context)
+    send, receive = trio.open_memory_channel[_CandidateResult](len(candidates))
+    _start_background(_schedule_candidates, key, context, candidates, send)
+    errors = []
+    for _ in candidates:
+        outcome = await receive.receive()
+        upstream, result, error = outcome.upstream, outcome.result, outcome.error
+        if result is not None:
+            return result
+        if not isinstance(error, EXPECTED_ERRORS):
+            raise error
+        errors.append((upstream, error))
+    forward_error = next(
+        (error for upstream, error in reversed(errors) if upstream.protocol != "local"),
+        None,
+    )
+    local_error = next(
+        (error for upstream, error in reversed(errors) if upstream.protocol == "local"),
+        None,
+    )
+    raise (forward_error or local_error) from None
+
+
 def _candidates(context: ResolutionContext) -> list[forward.Upstream]:
     if not context.allow_forward:
         return [forward.LOCAL_UPSTREAM]
@@ -654,17 +775,24 @@ async def _resolve_candidate(
     key: QueryKey,
     context: ResolutionContext,
 ) -> ResolutionResult:
-    if upstream.protocol == "local":
-        allow_forward = context.allow_forward
-        context.allow_forward = False
-        try:
-            return await _iterate(key, context)
-        finally:
-            context.allow_forward = allow_forward
-    return await forward.query_one(upstream, key, context)
+    try:
+        if upstream.protocol == "local":
+            allow_forward = context.allow_forward
+            context.allow_forward = False
+            try:
+                result = await _iterate(key, context)
+            finally:
+                context.allow_forward = allow_forward
+        else:
+            result = await forward.query_one(upstream, key, context)
+    except EXPECTED_ERRORS as exc:
+        _candidate_failed(upstream, exc)
+        raise
+    _candidate_health(upstream).delay = 4.0
+    return result
 
 
-async def _resolve(  # noqa: C901,PLR0912
+async def _resolve(
     key: QueryKey,
     context: ResolutionContext,
     *,
@@ -673,7 +801,6 @@ async def _resolve(  # noqa: C901,PLR0912
     collected: list[RRsetData] = []
     current = key
     seen: set[dns.name.Name] = set()
-    forward_error = None
 
     for _ in range(MAX_ALIASES + 1):
         if current.name in seen:
@@ -706,21 +833,7 @@ async def _resolve(  # noqa: C901,PLR0912
                 )
             )
         if result is None:
-            local_error = None
-            for upstream in _candidates(context):
-                try:
-                    result = await _resolve_candidate(upstream, current, context)
-                except EXPECTED_ERRORS as exc:
-                    if upstream.protocol == "local":
-                        local_error = exc
-                    else:
-                        forward_error = exc
-                    continue
-                else:
-                    forward_error = local_error = None
-                    break
-            if result is None:
-                raise (forward_error or local_error) from None
+            result = await _race_candidates(current, context)
         collected.extend(result.answers)
         blocked = adblock.blocked_result(key, tuple(collected))
         if blocked is not None:

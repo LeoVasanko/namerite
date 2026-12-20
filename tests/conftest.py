@@ -36,6 +36,7 @@ MUTABLE_MAPS = (
     hosts.CONFIG,
     STATE.doq_connections,
     STATE.endpoints,
+    STATE.resolver_health,
     STATE.inflight,
     STATE.nodata,
     STATE.nxdomain,

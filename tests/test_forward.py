@@ -132,7 +132,7 @@ async def test_multiple_upstreams_health_backoff(monkeypatch):
     result = ResolutionResult(key, dns.rcode.NOERROR, raw=dns.message.Message())
     calls = []
 
-    async def query_upstream(_key, _query, upstream, _context):
+    async def query_upstream(_query, upstream, _context):
         calls.append(upstream.host)
         if upstream == bad:
             raise UpstreamError("down")
@@ -149,7 +149,7 @@ async def test_multiple_upstreams_health_backoff(monkeypatch):
     forward.configure(bad.host)
     assert len(forward.CONFIG["upstreams"]) == 2
     forward.configure(None)
-    assert not forward.CONFIG["upstreams"]
+    assert forward.CONFIG["upstreams"] == [forward.LOCAL_UPSTREAM]
     assert not forward.CONFIG["health"]
 
 
@@ -423,6 +423,22 @@ async def test_forward_response_validation(monkeypatch):
 
 
 @pytest.mark.trio
+async def test_attempt_unexpected_error_is_reported(monkeypatch):
+    key = QueryKey.make("example.test", "A")
+    query = dns.message.make_query(key.name, key.rdtype)
+    upstream = forward.Upstream("udp", "127.0.0.1", 53)
+    monkeypatch.setattr(
+        forward, "_endpoint", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    send, receive = trio.open_memory_channel(1)
+    await forward._attempt(query, upstream, "127.0.0.1", resolution_context(), send)
+    succeeded, error, address = await receive.receive()
+    assert not succeeded
+    assert isinstance(error, RuntimeError)
+    assert address == "127.0.0.1"
+
+
+@pytest.mark.trio
 async def test_forward_tcp_truncation(monkeypatch):
     key = QueryKey.make("example.test", "A")
     query = dns.message.make_query(key.name, key.rdtype)
@@ -441,19 +457,20 @@ async def test_forward_tcp_truncation(monkeypatch):
 
 
 @pytest.mark.trio
-async def test_forward_races_addresses_and_cancels_slow_attempts(monkeypatch):
+async def test_forward_races_addresses_without_cancelling_slow_attempts(monkeypatch):
     upstream = forward.Upstream("udp", "upstream.test", 53)
     forward.configure(upstream.host)
     key = QueryKey.make("example.test", "A")
     response = dns.message.make_response(make_upstream_query(key))
-    cancelled = trio.Event()
+    response.answer.append(dns.rrset.from_text(key.name, 60, "IN", "A", "192.0.2.123"))
+    finished = trio.Event()
 
     async def endpoint(_query, _upstream, address, _context):
         if address == "slow":
             try:
-                await trio.sleep(10)
+                await trio.sleep(0.05)
             finally:
-                cancelled.set()
+                finished.set()
         return response
 
     monkeypatch.setattr(
@@ -465,7 +482,8 @@ async def test_forward_races_addresses_and_cancels_slow_attempts(monkeypatch):
     with trio.fail_after(1):
         result = await forward.query(key, resolution_context())
     assert result.trace[0].address == "upstream.test"
-    assert cancelled.is_set()
+    await finished.wait()
+    assert STATE.answers[key].records[0].address == "192.0.2.123"
 
 
 @pytest.mark.trio

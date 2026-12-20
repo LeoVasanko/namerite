@@ -359,6 +359,12 @@ class ProbeState(msgspec.Struct):
     session: Literal["pending", "established"] | None = None
 
 
+class ResolverHealth(msgspec.Struct):
+    """Delay before starting the next resolver candidate."""
+
+    delay: float = 4.0
+
+
 class EndpointHealth(msgspec.Struct):
     """Upstream health and latency statistics."""
 
