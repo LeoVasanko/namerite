@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import runpy
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -486,7 +487,8 @@ async def test_udp_loop_starts_timer_after_receive(monkeypatch):
     with pytest.raises(RuntimeError, match="stop loop"):
         await server._udp_loop(Sock(), Nursery())
     assert tasks[0][0] is server._udp_reply
-    assert tasks[0][-1] == 100.25
+    assert tasks[0][-2] == 100.25
+    assert tasks[0][-1] is None
 
 
 @pytest.mark.trio
@@ -834,3 +836,87 @@ def test_tls_caddy_layout_and_scheme_validation(tmp_path):
     STATE.runtime.tls_material = None
     with pytest.raises(FileNotFoundError, match="one .crt/.key pair"):
         tls.material(str(directory))
+
+
+@pytest.mark.trio
+@pytest.mark.parametrize(
+    ("family", "packet_info", "peer"),
+    [
+        (
+            socket.AF_INET6,
+            socket.inet_pton(socket.AF_INET6, "2a01:4f9:c010:52a9::1") + b"\0" * 4,
+            ("::1", 12345),
+        ),
+        (
+            socket.AF_INET,
+            b"\x02\0\0\0" + socket.inet_pton(socket.AF_INET, "192.0.2.1") * 2,
+            ("192.0.2.1", 12345),
+        ),
+    ],
+)
+async def test_udp_packet_info_is_preserved(monkeypatch, family, packet_info, peer):
+    level = socket.IPPROTO_IPV6 if family == socket.AF_INET6 else socket.IPPROTO_IP
+    kind = server._IPV6_PKTINFO if family == socket.AF_INET6 else server._IP_PKTINFO
+    expected = (level, kind, packet_info)
+
+    class Raw:
+        def __init__(self):
+            self.sent = None
+
+        def detach(self):
+            pass
+
+        def recvmsg(self, _size, _ancillary_size):
+            return b"query", [expected], 0, peer
+
+        def sendmsg(self, buffers, ancillary, flags, address):
+            self.sent = (buffers, ancillary, flags, address)
+
+    class Sock:
+        def fileno(self):
+            return 1
+
+    raw = Raw()
+    sock = Sock()
+    monkeypatch.setattr(server, "_SUPPORTS_PKTINFO", True)
+    monkeypatch.setattr(server.socket, "socket", lambda fileno: raw)
+    monkeypatch.setattr(server.trio.lowlevel, "wait_readable", AsyncMock())
+    monkeypatch.setattr(server.trio.lowlevel, "wait_writable", AsyncMock())
+    data, address, received_info = await server._recv_udp(sock)
+    assert data == b"query"
+    assert received_info == expected
+    await server._send_udp_response(
+        sock,
+        address,
+        access.AccessEvent(None, 0.0, None),
+        b"response",
+        received_info,
+    )
+    assert raw.sent == ([b"response"], [expected], 0, address)
+
+
+@pytest.mark.trio
+@pytest.mark.parametrize(
+    ("host", "family", "level", "option"),
+    [
+        ("::1", socket.AF_INET6, socket.IPPROTO_IPV6, server._IPV6_RECVPKTINFO),
+        ("0.0.0.0", socket.AF_INET, socket.IPPROTO_IP, server._IP_RECVPKTINFO),
+    ],
+)
+async def test_udp_socket_enables_packet_info(monkeypatch, host, family, level, option):
+    options = []
+
+    class Sock:
+        def __init__(self):
+            self.family = family
+
+        def setsockopt(self, *args):
+            options.append(args)
+
+        async def bind(self, _address):
+            pass
+
+    monkeypatch.setattr(server, "_SUPPORTS_PKTINFO", True)
+    monkeypatch.setattr(server.trio.socket, "socket", lambda *_args, **_kwargs: Sock())
+    await server._udp_socket(host, 53)
+    assert (level, option, 1) in options

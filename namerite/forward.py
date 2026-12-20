@@ -314,28 +314,48 @@ def _result(
     )
 
 
+async def _attempt(
+    query: dns.message.Message,
+    upstream: Upstream,
+    address: str,
+    context: ResolutionContext,
+    send: trio.abc.SendChannel,
+) -> None:
+    try:
+        response = await _endpoint(query, upstream, address, context)
+    except EXPECTED_ERRORS as exc:
+        await send.send((False, exc, address))
+    else:
+        await send.send((True, response, address))
+
+
 async def _query_upstream(
     key: QueryKey,
     query: dns.message.Message,
     upstream: Upstream,
     context: ResolutionContext,
 ) -> ResolutionResult:
-    with trio.fail_after(min(FORWARD_TIMEOUT, context.remaining())):
-        if upstream.protocol == "https":
+    if upstream.protocol == "https":
+        with trio.fail_after(min(FORWARD_TIMEOUT, context.remaining())):
             response = await _endpoint(query, upstream, None, context)
             return _result(key, response, upstream, None, context)
-        last_error = None
-        for address in await _addresses(upstream):
-            try:
-                response = await _endpoint(query, upstream, address, context)
-            except EXPECTED_ERRORS as exc:
-                last_error = exc
-                continue
-            return _result(key, response, upstream, address, context)
-        if last_error is not None:
-            raise last_error
+    addresses = await _addresses(upstream)
+    if not addresses:
         msg = "recursive upstream has no addresses"
         raise UpstreamError(msg)
+    send, receive = trio.open_memory_channel(len(addresses))
+    last_error = None
+    async with trio.open_nursery() as nursery:
+        for address in addresses:
+            nursery.start_soon(_attempt, query, upstream, address, context, send)
+        with trio.fail_after(min(FORWARD_TIMEOUT, context.remaining())):
+            for _ in addresses:
+                succeeded, payload, address = await receive.receive()
+                if succeeded:
+                    nursery.cancel_scope.cancel()
+                    return _result(key, payload, upstream, address, context)
+                last_error = payload
+    raise last_error
 
 
 async def query(key: QueryKey, context: ResolutionContext) -> ResolutionResult:

@@ -41,6 +41,11 @@ DNS_TCP_LENGTH_BYTES = 2
 TCP_IDLE_TIMEOUT = 30.0
 LISTEN_ADDRESSES = ("0.0.0.0", "::")  # noqa: S104
 CERT_RELOAD_INTERVAL = 60.0
+_IPV6_RECVPKTINFO = getattr(socket, "IPV6_RECVPKTINFO", 49)
+_IPV6_PKTINFO = getattr(socket, "IPV6_PKTINFO", 50)
+_IP_RECVPKTINFO = getattr(socket, "IP_RECVPKTINFO", 25)
+_IP_PKTINFO = getattr(socket, "IP_PKTINFO", 8)
+_SUPPORTS_PKTINFO = hasattr(socket.socket, "recvmsg")
 
 
 class ListenError(Exception):
@@ -175,14 +180,52 @@ def _cached_response(
     return response, result
 
 
+def _raw_socket(sock: trio.socket.SocketType) -> socket.socket:
+    return socket.socket(fileno=sock.fileno())
+
+
+async def _recv_udp(
+    sock: trio.socket.SocketType,
+) -> tuple[bytes, tuple, tuple[int, int, bytes] | None]:
+    if not _SUPPORTS_PKTINFO or not hasattr(sock, "fileno"):
+        data, address = await sock.recvfrom(65535)
+        return data, address, None
+    await trio.lowlevel.wait_readable(sock)
+    raw = _raw_socket(sock)
+    try:
+        data, ancillary, _, address = raw.recvmsg(65535, 1024)
+    finally:
+        raw.detach()
+    packet_info = next(
+        (
+            (level, kind, value)
+            for level, kind, value in ancillary
+            if (level == socket.IPPROTO_IPV6 and kind == _IPV6_PKTINFO)
+            or (level == socket.IPPROTO_IP and kind == _IP_PKTINFO)
+        ),
+        None,
+    )
+    return data, address, packet_info
+
+
 async def _send_udp_response(
     sock: trio.socket.SocketType,
     address: tuple,
     event: access.AccessEvent,
     response_wire: bytes,
+    packet_info: tuple[int, int, bytes] | None = None,
 ) -> None:
     try:
-        await sock.sendto(response_wire, address)
+        if packet_info is not None and _SUPPORTS_PKTINFO:
+            await trio.lowlevel.wait_writable(sock)
+            ancillary = [packet_info]
+            raw = _raw_socket(sock)
+            try:
+                raw.sendmsg([response_wire], ancillary, 0, address)
+            finally:
+                raw.detach()
+        else:
+            await sock.sendto(response_wire, address)
         STATE.stats["udp_responses"] += 1
     except OSError as exc:
         logger.debug("could not send UDP response to %s: %s", address, exc)
@@ -194,6 +237,7 @@ async def _udp_reply(
     data: bytes,
     address: tuple,
     started: float,
+    packet_info: tuple[int, int, bytes] | None = None,
 ) -> None:
     query = None
     result = None
@@ -210,12 +254,13 @@ async def _udp_reply(
         address,
         access.AccessEvent(query, started, result, trace),
         response_wire,
+        packet_info,
     )
 
 
 async def _udp_loop(sock: trio.socket.SocketType, nursery: trio.Nursery) -> None:
     while True:
-        data, address = await sock.recvfrom(65535)
+        data, address, packet_info = await _recv_udp(sock)
         started = time.monotonic()
         STATE.stats["udp_queries"] += 1
         try:
@@ -231,9 +276,10 @@ async def _udp_loop(sock: trio.socket.SocketType, nursery: trio.Nursery) -> None
                     address,
                     access.AccessEvent(query, started, result, result.trace),
                     response.wire,
+                    packet_info,
                 )
                 continue
-        nursery.start_soon(_udp_reply, sock, data, address, started)
+        nursery.start_soon(_udp_reply, sock, data, address, started, packet_info)
 
 
 async def _receive_exactly(stream: trio.abc.Stream, count: int) -> bytes:
@@ -400,6 +446,10 @@ async def _udp_socket(host: str, port: int) -> trio.socket.SocketType:
     sock = trio.socket.socket(family, socket.SOCK_DGRAM)
     if family == socket.AF_INET6:
         sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        if _SUPPORTS_PKTINFO:
+            sock.setsockopt(socket.IPPROTO_IPV6, _IPV6_RECVPKTINFO, 1)
+    elif _SUPPORTS_PKTINFO:
+        sock.setsockopt(socket.IPPROTO_IP, _IP_RECVPKTINFO, 1)
     await sock.bind((host, port))
     return sock
 

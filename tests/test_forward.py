@@ -23,6 +23,7 @@ from namerite.model import (
     UpstreamStep,
 )
 from namerite.state import STATE
+from namerite.wire import make_upstream_query
 from tests.support import (
     LocalAuthoritative,
     free_port,
@@ -369,3 +370,31 @@ async def test_forward_tcp_truncation(monkeypatch):
     assert result is response
     assert STATE.stats["upstream_udp_queries"] == 1
     assert STATE.stats["upstream_tcp_queries"] == 1
+
+
+@pytest.mark.trio
+async def test_forward_races_addresses_and_cancels_slow_attempts(monkeypatch):
+    upstream = forward.Upstream("udp", "upstream.test", 53)
+    forward.configure(upstream.host)
+    key = QueryKey.make("example.test", "A")
+    response = dns.message.make_response(make_upstream_query(key))
+    cancelled = trio.Event()
+
+    async def endpoint(_query, _upstream, address, _context):
+        if address == "slow":
+            try:
+                await trio.sleep(10)
+            finally:
+                cancelled.set()
+        return response
+
+    monkeypatch.setattr(
+        forward,
+        "_addresses",
+        AsyncMock(return_value=["slow", "fast"]),
+    )
+    monkeypatch.setattr(forward, "_endpoint", endpoint)
+    with trio.fail_after(1):
+        result = await forward.query(key, resolution_context())
+    assert result.trace[0].address == "fast"
+    assert cancelled.is_set()
