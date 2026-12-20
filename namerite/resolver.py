@@ -822,7 +822,7 @@ async def resolve_query(
             ),
         )
     if cached is not None:
-        _record_resolution(1.0 - float(cached.blocked))
+        _record_resolution(1.0)
         if options.purpose == "client":
             _touch_result(cached)
         return cached
@@ -868,7 +868,7 @@ def cached_query(
     key = QueryKey.make(name, rdtype, rdclass)
     blocked = _adblock_result(key)
     if blocked is not None:
-        _record_resolution(0.0)
+        _record_resolution(1.0)
         return blocked
     result = cached_chain(
         key,

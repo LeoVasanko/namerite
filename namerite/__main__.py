@@ -118,10 +118,19 @@ def _parser() -> argparse.ArgumentParser:
 
 def _apply_common(args: argparse.Namespace) -> None:
     logging.basicConfig(
-        level=getattr(logging, args.log_level),
+        level=logging.WARNING,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    logging.getLogger().setLevel(logging.WARNING)
     logging.getLogger("quic").setLevel(logging.WARNING)
+    application = logging.getLogger("namerite")
+    application.propagate = False
+    application.setLevel(getattr(logging, args.log_level))
+    if not application.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        handler.errors = "backslashreplace"
+        application.addHandler(handler)
     access.logger.propagate = False
     access.logger.setLevel(logging.INFO)
     if not access.logger.handlers:

@@ -43,6 +43,7 @@ MUTABLE_MAPS = (
     STATE.zone_security,
 )
 LOGGERS = (
+    logging.getLogger("namerite"),
     logging.getLogger("namerite.access"),
     logging.getLogger("namerite.resolver"),
     logging.getLogger("namerite.server"),

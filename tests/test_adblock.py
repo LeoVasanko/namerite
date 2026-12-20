@@ -214,9 +214,7 @@ async def test_adblock_refresh_combines_remote_sources(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=adblock.logger.name):
         await adblock.refresh()
     updates = [record.message for record in caplog.records if "🛡️" in record.message]
-    assert updates == [
-        "🛡️ Blocklist update: https://one.test/list and https://two.test/list"
-    ]
+    assert updates == ["🛡️ Updated https://one.test/list and https://two.test/list"]
     assert adblock.blocked(dns.name.from_text("sub.one.test"))
     assert adblock.blocked(dns.name.from_text("two.test"))
     assert not adblock.blocked(dns.name.from_text("sub.two.test"))
@@ -262,6 +260,7 @@ async def test_adblock_resolution_and_logging(caplog):
     assert STATE.stats["blocked_queries"] == 1
     assert resolver.cached_query("example.org", "A").blocked
     assert STATE.stats["blocked_queries"] == 2
+    assert STATE.cache_hit_rate == 1.0
     query = dns.message.make_query("ads.example.org", "A")
     with caplog.at_level(logging.INFO, logger="namerite.access"):
         access.log("U53", "127.0.0.1", access.AccessEvent(query, 0.0, result))
@@ -322,6 +321,26 @@ async def test_adblock_update_log_is_human_readable_and_silent_when_unchanged(ca
             [adblock.SourceUpdate(source, SAMPLE, "identity", "two")]
         )
     messages = [record.message for record in caplog.records if "🛡️" in record.message]
-    assert messages == ["🛡️ Blocklist update: adguard"]
+    assert messages == ["🛡️ Updated adguard"]
     assert adblock._update_names(["one", "two"]) == "one and two"
     assert adblock._update_names(["one", "two", "three"]) == "one, two, and three"
+
+
+@pytest.mark.trio
+async def test_cached_startup_logs_loaded_only_for_cached_sources(
+    tmp_path, monkeypatch, caplog
+):
+    local = tmp_path / "local.txt"
+    local.write_bytes(SAMPLE)
+    adblock.configure(["adguard", str(local)])
+    monkeypatch.setattr(
+        adblock,
+        "read_cache",
+        Mock(return_value=CacheEntry(SAMPLE, "identity", "cached")),
+    )
+    with caplog.at_level(logging.INFO, logger=adblock.logger.name):
+        await adblock.load_cached()
+    messages = [record.message for record in caplog.records if "🛡️" in record.message]
+    assert messages == ["🛡️ Loaded adguard"]
+    assert "Updated" not in caplog.text
+    assert str(local) not in caplog.text

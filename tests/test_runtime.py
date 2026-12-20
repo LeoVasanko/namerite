@@ -796,3 +796,15 @@ def test_startup_banner_config_summary(monkeypatch, capsys):
     assert "upstream" not in output
     assert "0.0.0.0" not in output
     assert "::" not in output
+
+
+def test_application_logging_is_unprefixed_and_third_party_is_warning(capsys):
+    args = cli._parser().parse_args(["serve"])
+    cli._apply_common(args)
+    assert logging.getLogger().level == logging.WARNING
+    application = logging.getLogger("namerite")
+    assert application.level == logging.INFO
+    assert not application.propagate
+    logging.getLogger("namerite.adblock").info("🛡️ Updated test")
+    logging.getLogger("httpx").info("HTTP Request: GET https://example.test")
+    assert capsys.readouterr().err == "🛡️ Updated test\n"

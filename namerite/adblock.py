@@ -259,7 +259,11 @@ def _update_names(names: list[str]) -> str:
             return f"{', '.join(names[:-1])}, and {names[-1]}"
 
 
-async def _apply_updates(updates: list[SourceUpdate]) -> bool:
+async def _apply_updates(
+    updates: list[SourceUpdate],
+    *,
+    startup: bool = False,
+) -> bool:
     if not updates:
         return False
     previous = CONFIG.get("runtime", _EMPTY_RUNTIME)
@@ -282,7 +286,14 @@ async def _apply_updates(updates: list[SourceUpdate]) -> bool:
     for error in errors:
         logger.warning("%s", error)
     if changed:
-        logger.info("🛡️ Blocklist update: %s", _update_names(updated))
+        names = [
+            update.source.name
+            for update in updates
+            if update.source.name in updated and (not startup or update.use_cache)
+        ]
+        if names:
+            action = "Loaded" if startup else "Updated"
+            logger.info("🛡️ %s %s", action, _update_names(names))
     return changed
 
 
@@ -340,7 +351,7 @@ async def load_cached() -> None:
         SourceUpdate(source, use_cache=source.url is not None)
         for source in CONFIG.get("sources", ())
     ]
-    await _apply_updates(updates)
+    await _apply_updates(updates, startup=True)
 
 
 async def refresh() -> None:
