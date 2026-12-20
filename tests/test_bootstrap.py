@@ -76,6 +76,36 @@ def test_hosts_files_and_results(tmp_path):
     assert not hosts.CONFIG
 
 
+def test_builtin_public_dns_and_loaded_override(tmp_path):
+    expected = {
+        "dns.google": (
+            {"8.8.8.8", "8.8.4.4"},
+            {"2001:4860:4860::8888", "2001:4860:4860::8844"},
+        ),
+        "cloudflare-dns.com": (
+            {"1.1.1.1", "1.0.0.1"},
+            {"2606:4700:4700::1111", "2606:4700:4700::1001"},
+        ),
+        "dns.quad9.net": (
+            {"9.9.9.9", "149.112.112.112"},
+            {"2620:fe::fe", "2620:fe::9"},
+        ),
+    }
+    for name, (ipv4, ipv6) in expected.items():
+        assert set(hosts.addresses(name, dns.rdatatype.A)) == ipv4
+        assert set(hosts.addresses(name, dns.rdatatype.AAAA)) == ipv6
+        assert trio.run(bootstrap.addresses, name) == hosts.addresses(name)
+        assert hosts.result(QueryKey.make(name, "A")).hosts
+
+    path = tmp_path / "override.hosts"
+    path.write_text("203.0.113.53 dns.google\n", encoding="utf-8")
+    hosts.configure(path)
+    assert hosts.addresses("dns.google", dns.rdatatype.A) == ["203.0.113.53"]
+    assert hosts.addresses("dns.google", dns.rdatatype.AAAA) == []
+    assert trio.run(bootstrap.addresses, "dns.google") == ["203.0.113.53"]
+    assert hosts.result(QueryKey.make("dns.google", "AAAA")).answers == ()
+
+
 def test_cli_hosts_positions_and_errors(tmp_path, capsys):
     path = tmp_path / "local.hosts"
     path.write_text("192.0.2.4 fixed.test\n", encoding="utf-8")

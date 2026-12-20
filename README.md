@@ -122,6 +122,10 @@ namerite --hosts /etc/namerite.hosts -r https://zi.fi
 2a01:4f9:c010:52a9::1 zi.fi
 ```
 
+Built-in mappings provide both IPv4 and IPv6 addresses for `dns.google`,
+`cloudflare-dns.com`, and `dns.quad9.net`. A `--hosts` entry for one of these
+names replaces the complete built-in record for that hostname.
+
 Fixed-map answers are returned before adblock filtering, cache access, or other
 resolution. They are also used when bootstrapping recursive upstreams and HTTPX
 downloads. Access logs distinguish these responses as `hosts`, while blocklist

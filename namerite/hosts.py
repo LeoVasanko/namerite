@@ -16,6 +16,29 @@ from .model import QueryKey, ResolutionResult, RRsetData, canonical_name
 MIN_HOST_FIELDS = 2
 IPV4_VERSION = 4
 IPV6_VERSION = 6
+BUILTIN_HOSTS: dict[
+    dns.name.Name,
+    tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...],
+] = {
+    canonical_name("dns.google"): (
+        ipaddress.ip_address("8.8.8.8"),
+        ipaddress.ip_address("8.8.4.4"),
+        ipaddress.ip_address("2001:4860:4860::8888"),
+        ipaddress.ip_address("2001:4860:4860::8844"),
+    ),
+    canonical_name("cloudflare-dns.com"): (
+        ipaddress.ip_address("1.1.1.1"),
+        ipaddress.ip_address("1.0.0.1"),
+        ipaddress.ip_address("2606:4700:4700::1111"),
+        ipaddress.ip_address("2606:4700:4700::1001"),
+    ),
+    canonical_name("dns.quad9.net"): (
+        ipaddress.ip_address("9.9.9.9"),
+        ipaddress.ip_address("149.112.112.112"),
+        ipaddress.ip_address("2620:fe::fe"),
+        ipaddress.ip_address("2620:fe::9"),
+    ),
+}
 CONFIG: dict[
     dns.name.Name,
     tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...],
@@ -72,7 +95,11 @@ def addresses(
     rdtype: int | None = None,
 ) -> list[str]:
     """Return fixed addresses for a hostname, optionally filtered by query type."""
-    entries = CONFIG.get(canonical_name(name), ())
+    canonical = canonical_name(name)
+    if canonical in CONFIG:
+        entries = CONFIG[canonical]
+    else:
+        entries = BUILTIN_HOSTS.get(canonical, ())
     if rdtype == dns.rdatatype.A:
         entries = tuple(entry for entry in entries if entry.version == IPV4_VERSION)
     elif rdtype == dns.rdatatype.AAAA:
@@ -88,7 +115,10 @@ def result(key: QueryKey) -> ResolutionResult | None:
     }:
         return None
     entries = addresses(key.name, key.rdtype)
-    if canonical_name(key.name) not in CONFIG:
+    if (
+        canonical_name(key.name) not in CONFIG
+        and canonical_name(key.name) not in BUILTIN_HOSTS
+    ):
         return None
     answers = ()
     if entries:

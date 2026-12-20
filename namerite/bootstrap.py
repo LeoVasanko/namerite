@@ -104,7 +104,10 @@ async def addresses(host: str) -> list[str]:
         pass
     else:
         return [host]
-    if canonical_name(host) in hosts.CONFIG:
+    if (
+        canonical_name(host) in hosts.CONFIG
+        or canonical_name(host) in hosts.BUILTIN_HOSTS
+    ):
         return hosts.addresses(host)
     return await _with_runtime(host)
 
