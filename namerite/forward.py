@@ -72,7 +72,11 @@ def _step(upstream: Upstream) -> UpstreamStep:
 
 
 LOCAL_UPSTREAM = Upstream("local", "local", 0)
-CONFIG: dict[str, object] = {"upstreams": [LOCAL_UPSTREAM], "health": {}}
+CONFIG: dict[str, object] = {
+    "upstreams": [LOCAL_UPSTREAM],
+    "health": {},
+    "customized": False,
+}
 SPECIAL_UPSTREAMS = {
     "google": "https://dns.google/dns-query",
     "cloudflare": "https://cloudflare-dns.com/dns-query",
@@ -152,7 +156,11 @@ def configure(value: str | list[str] | tuple[str, ...] | None) -> None:
     if value is None:
         CONFIG["upstreams"] = [LOCAL_UPSTREAM]
         CONFIG["health"] = {}
+        CONFIG["customized"] = False
         return
+    if not CONFIG.get("customized"):
+        CONFIG["upstreams"] = []
+        CONFIG["customized"] = True
     values = [value] if isinstance(value, str) else value
     for item in values:
         if not item.strip():

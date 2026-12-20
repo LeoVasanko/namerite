@@ -74,6 +74,26 @@ def test_upstream_parsing_and_cli_positions():
         assert args.command in {"serve", "resolve"}
 
 
+def test_explicit_resolvers_replace_default_local_once():
+    forward.configure(None)
+    forward.configure("https://zi.fi")
+    assert forward.CONFIG["upstreams"] == [forward.Upstream("https", "zi.fi", 443)]
+    forward.configure("local")
+    assert forward.CONFIG["upstreams"] == [
+        forward.Upstream("https", "zi.fi", 443),
+        forward.LOCAL_UPSTREAM,
+    ]
+    forward.configure("cloudflare")
+    assert forward.CONFIG["upstreams"] == [
+        forward.Upstream("https", "zi.fi", 443),
+        forward.LOCAL_UPSTREAM,
+        forward.Upstream("https", "cloudflare-dns.com", 443),
+    ]
+    forward.configure(None)
+    assert forward.CONFIG["upstreams"] == [forward.LOCAL_UPSTREAM]
+    assert not forward.CONFIG["customized"]
+
+
 @pytest.mark.parametrize(
     "value",
     ["ftp://localhost", "dot://", "dot://localhost:0", "https://user:pass@host"],
