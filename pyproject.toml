@@ -13,7 +13,9 @@ authors = [
 requires-python = ">=3.14"
 dependencies = [
     "dnspython[dnssec,doq]~=2.9",
+    "httpx>=0.28,<1",
     "msgspec>=0.23.0",
+    "platformdirs>=4,<5",
     "tracerite>=2.6.5",
     "trio>=0.30",
 ]

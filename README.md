@@ -102,23 +102,37 @@ rates per second. Refresh activity is included only when jobs are active.
 
 ## Ad blocking
 
-Use `--adblock hagezi` to download HaGeZi's Multi NORMAL list:
+Use `--adblock` with a built-in source alias:
 
 ```sh
-namerite --adblock hagezi
+namerite --adblock hagezi-normal
+namerite --adblock adguard
 ```
 
-The shorthand downloads
-`https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/multi.txt`.
-A full HTTP or HTTPS URL can be used instead, and the option can be repeated
-to combine multiple lists:
+Available aliases are `hagezi-light`, `hagezi-normal`, `hagezi-pro++`,
+`hagezi-ultimate`, and `adguard`. The legacy `hagezi` alias selects
+`hagezi-normal`. These download the corresponding HaGeZi adblock-format lists
+or `https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt`.
+
+Repeat the option to combine lists. A custom HTTP(S) URL or local file path can
+also be used:
 
 ```sh
-namerite --adblock hagezi --adblock https://example.com/domains.txt
+namerite --adblock adguard --adblock ./domains.txt
+namerite --adblock https://example.com/hosts.txt
 ```
 
-Blocked names and their subdomains return `NXDOMAIN`. Exact domain and
-wildcard entries use hash-table lookups rather than regular expressions.
+AdGuard/Adblock-style rules, HaGeZi rules, hosts files, wildcard entries, and
+plain-domain lists are supported. Plain-domain and hosts entries match exact
+names; `||domain^` entries also match subdomains. Exceptions and `important`
+rules are applied across all loaded lists.
+
+Remote payloads are cached in the platform cache directory with their ETags.
+Cached and local lists are applied before listeners start. Without a cache,
+listeners start immediately and lists load in the background. Sources refresh
+once per hour using conditional requests, and unchanged content does not
+trigger a rebuild. Downloads use the `namerite/1` user agent and raw zstd
+responses are decoded with Python's built-in decoder.
 
 ## HTTPS and certificates
 

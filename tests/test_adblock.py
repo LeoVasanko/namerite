@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import http.client
 import logging
+import threading
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import dns.message
 import dns.name
@@ -12,7 +12,8 @@ import pytest
 import trio
 
 from namerite import __main__ as cli
-from namerite import access, adblock, resolver
+from namerite import access, adblock, adguard, resolver
+from namerite.blocklist_io import CacheEntry, Download
 from namerite.state import STATE
 
 SAMPLE = b"""! comment
@@ -23,12 +24,22 @@ not..valid
 """
 
 
+def activate(data: bytes) -> None:
+    filters = adguard.parse(data, include_combined=False).filters
+    adblock.CONFIG["runtime"] = adblock.Runtime(filters, {})
+
+
+@pytest.fixture(autouse=True)
+def avoid_real_cache_writes(monkeypatch):
+    monkeypatch.setattr(adblock, "write_cache", lambda *_: None)
+
+
 def test_adblock_parse_and_match():
-    exact, wildcard = adblock._parse(SAMPLE)
-    assert exact == {"telemetry.example.com": True, "example.org": True}
-    assert wildcard == {"wild.test": True}
-    adblock.CONFIG["exact"] = exact
-    adblock.CONFIG["wildcard"] = wildcard
+    result = adguard.parse(SAMPLE, include_combined=False)
+    activate(SAMPLE)
+    assert result.filters.block.suffixes == frozenset(
+        {"telemetry.example.com", "example.org"}
+    )
     assert adblock.blocked(dns.name.from_text("telemetry.example.com"))
     assert adblock.blocked(dns.name.from_text("sub.telemetry.example.com"))
     assert adblock.blocked(dns.name.from_text("example.org"))
@@ -43,103 +54,196 @@ def test_adblock_full_fixture():
     path = Path("multi.txt")
     if not path.exists():
         pytest.skip("multi.txt fixture is not available")
-    exact, wildcard = adblock._parse(path.read_bytes())
-    assert len(exact) == 178002
-    assert not wildcard
-    assert exact["telemetry.001-studio.com"]
-    adblock.CONFIG["exact"] = exact
+    result = adguard.parse(path.read_bytes(), include_combined=False)
+    assert len(result.filters.block.suffixes) == 178002
+    activate(path.read_bytes())
     assert adblock.blocked(dns.name.from_text("sub.telemetry.001-studio.com"))
 
 
-@pytest.mark.trio
-async def test_adblock_repeated_downloads(monkeypatch):
-    download = Mock(return_value=SAMPLE)
-    monkeypatch.setattr(adblock, "_download", download)
+def test_adblock_configure_aliases_urls_and_paths(tmp_path):
+    local = tmp_path / "local list.txt"
     adblock.configure(
-        ["hagezi", "https://example.test/list", "https://example.test/list"]
+        [
+            "hagezi",
+            "hagezi-normal",
+            "hagezi-light",
+            "hagezi-pro++",
+            "hagezi-ultimate",
+            "adguard",
+            "https://example.test/list",
+            "https://example.test/list",
+            str(local),
+        ]
     )
-    await adblock.load()
-    await adblock.load()
-    assert download.call_count == 2
-    assert download.call_args_list[0].args[0] == adblock.HAGEZI_URL
-    assert download.call_args_list[1].args[0] == "https://example.test/list"
-    assert adblock.blocked(dns.name.from_text("example.org"))
+    sources = adblock.CONFIG["sources"]
+    assert [source.name for source in sources] == [
+        "hagezi-normal",
+        "hagezi-light",
+        "hagezi-pro++",
+        "hagezi-ultimate",
+        "adguard",
+        "https://example.test/list",
+        str(local),
+    ]
+    assert sources[0].url == adblock.HAGEZI_URL
+    assert sources[-1].path == local
+    with pytest.raises(ValueError):
+        adblock.configure(" ")
+    with pytest.raises(ValueError):
+        adblock.configure("ftp://example.test/list")
+    with pytest.raises(ValueError):
+        adblock.configure("https://")
     adblock.configure(None)
     assert not adblock.blocked(dns.name.from_text("example.org"))
 
 
-def test_adblock_empty_and_malformed_input():
-    with pytest.raises(ValueError):
-        adblock.configure(" ")
-    with pytest.raises(ValueError):
-        adblock._domain("*.^")
-    with pytest.raises(adblock.BlocklistError):
-        adblock._download("https://")
+@pytest.mark.trio
+async def test_adblock_local_startup_and_reuse(tmp_path):
+    path = tmp_path / "list.txt"
+    path.write_bytes(SAMPLE + b"0.0.0.0 exact.test alias.test\nplain.test # comment\n")
+    adblock.configure(str(path))
+    await adblock.load_cached()
+    runtime = adblock.CONFIG["runtime"]
+    assert adblock.blocked(dns.name.from_text("sub.example.org"))
+    assert adblock.blocked(dns.name.from_text("alias.test"))
+    assert not adblock.blocked(dns.name.from_text("sub.alias.test"))
+    assert adblock.blocked(dns.name.from_text("plain.test"))
+    assert not adblock.blocked(dns.name.from_text("sub.plain.test"))
+    await adblock.load_cached()
+    assert adblock.CONFIG["runtime"].filters is runtime.filters
 
 
-def test_adblock_http_status_and_size(monkeypatch):
-    class Response:
-        def __init__(self, status, data):
-            self.status = status
-            self.data = data
+@pytest.mark.trio
+async def test_adblock_build_remote_reuse_and_errors():
+    source = adblock.Source("remote", url="https://example.test/list")
+    empty = adblock._empty_runtime()
+    update = adblock.SourceUpdate(source, SAMPLE, "identity", "one")
+    runtime, changed, errors = adblock._build_runtime(
+        [update], empty, threading.Event()
+    )
+    assert changed
+    assert not errors
+    first_filters = runtime.filters
+    same = adblock.SourceUpdate(source, SAMPLE, "identity", "two")
+    runtime, changed, errors = adblock._build_runtime(
+        [same], runtime, threading.Event()
+    )
+    assert not changed
+    assert runtime.filters is first_filters
+    assert runtime.states[source.key].etag == "two"
+    unchanged = adblock.SourceUpdate(source, unchanged=True)
+    runtime, changed, _ = adblock._build_runtime(
+        [unchanged], runtime, threading.Event()
+    )
+    assert not changed
+    assert runtime.filters is first_filters
+    failed = adblock.SourceUpdate(source, error="offline")
+    runtime, changed, errors = adblock._build_runtime(
+        [failed], runtime, threading.Event()
+    )
+    assert not changed
+    assert errors == ["offline"]
+    assert runtime.filters is first_filters
 
-        def read(self, _count):
-            return self.data
 
-    class Connection:
-        response = Response(503, b"")
+def test_adblock_build_cache_and_cancellation(monkeypatch):
+    source = adblock.Source("remote", url="https://example.test/list")
+    entry = CacheEntry(SAMPLE, "identity", "cached")
+    monkeypatch.setattr(adblock, "read_cache", Mock(return_value=entry))
+    update = adblock.SourceUpdate(source, use_cache=True)
+    runtime, changed, _ = adblock._build_runtime(
+        [update], adblock._empty_runtime(), threading.Event()
+    )
+    assert changed
+    assert runtime.states[source.key].etag == "cached"
+    monkeypatch.setattr(adblock, "read_cache", Mock(return_value=None))
+    runtime, changed, _ = adblock._build_runtime(
+        [adblock.SourceUpdate(source, unchanged=True)],
+        adblock._empty_runtime(),
+        threading.Event(),
+    )
+    assert not changed
+    cancelled = threading.Event()
+    cancelled.set()
+    with pytest.raises(adguard.FilterBuildCancelledError):
+        adblock._build_runtime([update], runtime, cancelled)
 
-        def __init__(self, *args, **kwargs):
+
+@pytest.mark.trio
+async def test_adblock_apply_timeout_and_cancel(monkeypatch):
+    activate(SAMPLE)
+    previous = adblock.CONFIG["runtime"]
+    source = adblock.Source("remote", url="https://example.test/list")
+    monkeypatch.setattr(adblock, "BUILD_TIMEOUT", 0)
+    assert not await adblock._apply_updates([adblock.SourceUpdate(source, SAMPLE)])
+    assert adblock.CONFIG["runtime"] is previous
+    monkeypatch.setattr(adblock, "BUILD_TIMEOUT", 120)
+    monkeypatch.setattr(
+        adblock.trio.to_thread,
+        "run_sync",
+        AsyncMock(side_effect=adguard.FilterBuildCancelledError),
+    )
+    assert not await adblock._apply_updates([adblock.SourceUpdate(source, SAMPLE)])
+
+
+@pytest.mark.trio
+async def test_adblock_refresh_combines_remote_sources(monkeypatch):
+    adblock.configure(["https://one.test/list", "https://two.test/list"])
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
             pass
 
-        def request(self, *args, **kwargs):
-            pass
+    monkeypatch.setattr(adblock, "_create_client", Client)
+    monkeypatch.setattr(
+        adblock,
+        "_download",
+        AsyncMock(
+            side_effect=(
+                Download(b"||one.test^\n", "identity", "1"),
+                Download(b"0.0.0.0 two.test\n", "identity", "2"),
+            )
+        ),
+    )
+    await adblock.refresh()
+    assert adblock.blocked(dns.name.from_text("sub.one.test"))
+    assert adblock.blocked(dns.name.from_text("two.test"))
+    assert not adblock.blocked(dns.name.from_text("sub.two.test"))
+    monkeypatch.setattr(
+        adblock, "_download", AsyncMock(side_effect=adblock.BlocklistError("offline"))
+    )
+    await adblock.refresh()
+    assert adblock.blocked(dns.name.from_text("one.test"))
 
-        def getresponse(self):
-            return self.response
 
-        def close(self):
-            pass
+@pytest.mark.trio
+async def test_adblock_load_and_run(monkeypatch):
+    adblock.configure(None)
+    await adblock.run()
+    cached = AsyncMock()
+    refreshed = AsyncMock()
+    monkeypatch.setattr(adblock, "load_cached", cached)
+    monkeypatch.setattr(adblock, "refresh", refreshed)
+    await adblock.load()
+    cached.assert_awaited_once()
+    refreshed.assert_awaited_once()
+    adblock.configure("https://example.test/list")
 
-    monkeypatch.setattr(adblock.http.client, "HTTPConnection", Connection)
-    with pytest.raises(adblock.BlocklistError, match="HTTP 503"):
-        adblock._download("http://example.test/list")
-    Connection.response = Response(200, b"abc")
-    monkeypatch.setattr(adblock, "MAX_LIST_BYTES", 2)
-    with pytest.raises(adblock.BlocklistError, match="too large"):
-        adblock._download("http://example.test/list")
+    async def stop(_interval):
+        raise RuntimeError("stop")
 
-
-def test_adblock_https_download(monkeypatch):
-    class Response:
-        status = 200
-
-        def read(self, _count):
-            return SAMPLE
-
-    class Connection:
-        path = None
-
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def request(self, _method, path, headers):
-            Connection.path = path
-
-        def getresponse(self):
-            return Response()
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(adblock.http.client, "HTTPSConnection", Connection)
-    assert adblock._download("https://example.test/list?x=1") == SAMPLE
-    assert Connection.path == "/list?x=1"
+    monkeypatch.setattr(adblock.trio, "sleep", stop)
+    with pytest.raises(RuntimeError, match="stop"):
+        await adblock.run()
+    assert refreshed.await_count == 2
 
 
 @pytest.mark.trio
 async def test_adblock_resolution_and_logging(caplog):
-    adblock.CONFIG["exact"] = {"example.org": True}
+    activate(b"||example.org^\n")
     result = await resolver.resolve_query("ads.example.org", "A")
     assert result.blocked
     assert result.rcode == dns.rcode.NXDOMAIN
@@ -154,34 +258,44 @@ async def test_adblock_resolution_and_logging(caplog):
     assert "cached" not in caplog.text
 
 
-def test_adblock_cli_and_invalid_source():
+def test_adblock_cli_sources():
     args = cli._parser().parse_args(
-        ["--adblock", "hagezi", "--adblock", "https://example.test/list"]
+        ["--adblock", "adguard", "--adblock", "hagezi-light", "resolve", "example.test"]
     )
-    assert args.adblock == ["hagezi", "https://example.test/list"]
-    with pytest.raises(ValueError):
-        adblock.configure("ftp://example.test/list")
+    assert args.adblock == ["adguard", "hagezi-light"]
 
 
-def test_adblock_download_error(monkeypatch):
-    monkeypatch.setattr(
-        adblock.http.client,
-        "HTTPConnection",
-        Mock(side_effect=OSError("offline")),
+def test_adblock_local_and_processing_errors(tmp_path):
+    missing = adblock.Source("missing", path=tmp_path / "missing.txt")
+    _, changed, errors = adblock._build_runtime(
+        [adblock.SourceUpdate(missing)],
+        adblock._empty_runtime(),
+        threading.Event(),
     )
-    with pytest.raises(adblock.BlocklistError):
-        adblock._download("http://example.test/list")
+    assert not changed
+    assert "could not read blocklist" in errors[0]
+    remote = adblock.Source("remote", url="https://example.test/list")
+    _, changed, errors = adblock._build_runtime(
+        [adblock.SourceUpdate(remote, b"\xff", "identity")],
+        adblock._empty_runtime(),
+        threading.Event(),
+    )
+    assert not changed
+    assert errors
 
-    class FailingConnection:
-        def __init__(self, *args, **kwargs):
-            pass
 
-        def request(self, *args, **kwargs):
-            raise http.client.HTTPException("bad response")
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(adblock.http.client, "HTTPConnection", FailingConnection)
-    with pytest.raises(adblock.BlocklistError):
-        adblock._download("http://example.test/list")
+@pytest.mark.trio
+async def test_adblock_remote_not_modified_and_local_only_updates(
+    tmp_path, monkeypatch
+):
+    source = adblock.Source("remote", url="https://example.test/list")
+    monkeypatch.setattr(adblock, "_download", AsyncMock(return_value=None))
+    results = {}
+    await adblock._fetch_remote(None, source, None, results)
+    assert results[source.key].unchanged
+    path = tmp_path / "list.txt"
+    path.write_bytes(SAMPLE)
+    adblock.configure(str(path))
+    updates = await adblock._updates_from_network()
+    assert len(updates) == 1
+    assert updates[0].source.path == path

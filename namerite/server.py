@@ -19,7 +19,7 @@ import dns.rdatatype
 import msgspec
 import trio
 
-from . import access, doh, doq, maintenance, resolver, tls, transport
+from . import access, adblock, doh, doq, maintenance, resolver, tls, transport
 from .errors import EXPECTED_ERRORS
 from .model import (
     QueryKey,
@@ -526,6 +526,7 @@ async def serve(
                     ),
                 )
             nursery.start_soon(maintenance.run)
+            nursery.start_soon(adblock.run)
             for handler, listeners in bound.tcp:
                 nursery.start_soon(trio.serve_listeners, handler, listeners)
             for sock in bound.sockets:

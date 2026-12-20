@@ -37,7 +37,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="SOURCE",
         action="append",
         default=argparse.SUPPRESS,
-        help="download a DNS blocklist (hagezi or an HTTP(S) URL)",
+        help="blocklist alias, HTTP(S) URL, or local file (repeatable)",
     )
     commands = parser.add_subparsers(dest="command")
     parser.set_defaults(command="serve")
@@ -48,7 +48,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="SOURCE",
         action="append",
         default=argparse.SUPPRESS,
-        help="download a DNS blocklist (hagezi or an HTTP(S) URL)",
+        help="blocklist alias, HTTP(S) URL, or local file (repeatable)",
     )
     serve.add_argument(
         "-r",
@@ -86,7 +86,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="SOURCE",
         action="append",
         default=argparse.SUPPRESS,
-        help="download a DNS blocklist (hagezi or an HTTP(S) URL)",
+        help="blocklist alias, HTTP(S) URL, or local file (repeatable)",
     )
     resolve.add_argument(
         "-r",
@@ -146,7 +146,7 @@ async def _resolve(args: argparse.Namespace) -> int:
 
 
 async def _serve(args: argparse.Namespace) -> int:
-    await adblock.load()
+    await adblock.load_cached()
     await server.serve(
         tls_dir=args.cert,
         https=args.https,

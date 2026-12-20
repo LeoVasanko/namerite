@@ -1,153 +1,354 @@
-"""DNS blocklist downloading and hash-based matching."""
+"""Combined DNS blocklists with cached downloads and background refreshes."""
 
 from __future__ import annotations
 
-import http.client
+import hashlib
+import logging
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import dns.exception
-import dns.name
+import msgspec
 import trio
 
-from .model import ResolutionError
+if TYPE_CHECKING:
+    import dns.name
+    import httpx
 
-HAGEZI_URL = (
-    "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/multi.txt"
+from .adguard import FilterBuildCancelledError, FilterSet, merge_filters, parse
+from .blocklist_io import (
+    BlocklistError,
+    Download,
+    decode_payload,
+    read_cache,
+    read_local,
+    write_cache,
 )
-DOWNLOAD_TIMEOUT = 30.0
-MAX_LIST_BYTES = 64 * 1024 * 1024
-HTTP_OK = 200
-HTTPS_PORT = 443
-HTTP_PORT = 80
-CONFIG: dict[str, object] = {"urls": [], "loaded": set(), "exact": {}, "wildcard": {}}
-_LOAD_LOCK = trio.Lock()
+from .blocklist_io import create_client as _create_client
+from .blocklist_io import download as _download
+
+SOURCE_URLS = {
+    "hagezi-normal": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/multi.txt",
+    "hagezi-light": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/light.txt",
+    "hagezi-pro++": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.plus.txt",
+    "hagezi-ultimate": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/ultimate.txt",
+    "adguard": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt",
+}
+HAGEZI_URL = SOURCE_URLS["hagezi-normal"]
+REFRESH_INTERVAL = 3600.0
+BUILD_TIMEOUT = 120.0
+
+logger = logging.getLogger(__name__)
 
 
-class BlocklistError(ResolutionError):
-    """A blocklist could not be downloaded or parsed."""
+class Source(msgspec.Struct, frozen=True):
+    """A configured remote URL or local path."""
+
+    name: str
+    url: str | None = None
+    path: Path | None = None
+
+    @property
+    def key(self) -> str:
+        """Return the identity used for source state and caching."""
+        return self.url or str(self.path)
+
+
+class SourceState(msgspec.Struct, frozen=True):
+    """A parsed source and the metadata needed to avoid rebuilding it."""
+
+    filters: FilterSet
+    digest: str
+    etag: str | None = None
+    signature: tuple[int, int] | None = None
+
+
+class Runtime(msgspec.Struct, frozen=True):
+    """The atomically replaceable runtime filter state."""
+
+    filters: FilterSet
+    states: dict[str, SourceState]
+
+
+class SourceUpdate(msgspec.Struct, frozen=True):
+    """Downloaded bytes or instructions to reuse a source."""
+
+    source: Source
+    payload: bytes | None = None
+    encoding: str = "identity"
+    etag: str | None = None
+    unchanged: bool = False
+    use_cache: bool = False
+    error: str | None = None
+
+
+def _empty_runtime() -> Runtime:
+    return Runtime(merge_filters(()), {})
+
+
+_EMPTY_RUNTIME = _empty_runtime()
+CONFIG: dict[str, object] = {"sources": [], "runtime": _EMPTY_RUNTIME}
+
+
+def _make_source(value: str) -> Source:
+    alias = value.lower()
+    if alias == "hagezi":
+        alias = "hagezi-normal"
+    if alias in SOURCE_URLS:
+        return Source(alias, url=SOURCE_URLS[alias])
+    if value.startswith(("http://", "https://")):
+        if not urlsplit(value).netloc:
+            msg = f"invalid adblock source {value!r}"
+            raise ValueError(msg)
+        return Source(value, url=value)
+    if "://" in value:
+        msg = f"invalid adblock source {value!r}"
+        raise ValueError(msg)
+    path = Path(value).expanduser()
+    return Source(value, path=path)
 
 
 def configure(values: list[str] | tuple[str, ...] | str | None) -> None:
-    """Set blocklists from shorthand names or URLs."""
-    CONFIG["urls"] = []
-    CONFIG["loaded"] = set()
-    CONFIG["exact"] = {}
-    CONFIG["wildcard"] = {}
+    """Set blocklists from aliases, HTTP(S) URLs, or local paths."""
+    CONFIG["runtime"] = _empty_runtime()
+    sources = []
+    seen = set()
     if values is None:
+        CONFIG["sources"] = sources
         return
     if isinstance(values, str):
         values = [values]
     for value in values:
-        source = value.strip()
-        if not source:
+        source_value = value.strip()
+        if not source_value:
             msg = "adblock source must not be empty"
             raise ValueError(msg)
-        if source.lower() == "hagezi":
-            source = HAGEZI_URL
-        parsed = urlsplit(source)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            msg = f"invalid adblock source {source!r}"
-            raise ValueError(msg)
-        if source not in CONFIG["urls"]:
-            CONFIG["urls"].append(source)
+        source = _make_source(source_value)
+        if source.key not in seen:
+            sources.append(source)
+            seen.add(source.key)
+    CONFIG["sources"] = sources
 
 
-def _domain(line: str) -> tuple[str, bool]:
-    wildcard = line.startswith("*.")
-    if wildcard:
-        line = line[2:]
-    line = line.rstrip("^").lstrip(".").rstrip(".")
-    if not line:
-        msg = "empty blocklist entry"
-        raise ValueError(msg)
-    return dns.name.from_text(line).canonicalize().to_text(
-        omit_final_dot=True,
-    ), wildcard
+def _parse_state(
+    data: bytes,
+    previous: SourceState | None,
+    cancel_event: threading.Event,
+    *,
+    etag: str | None = None,
+    signature: tuple[int, int] | None = None,
+) -> tuple[SourceState, bool]:
+    digest = hashlib.sha256(data).hexdigest()
+    if previous is not None and previous.digest == digest:
+        return SourceState(previous.filters, previous.digest, etag, signature), False
+    filters = parse(
+        data,
+        include_combined=False,
+        cancel_event=cancel_event,
+    ).filters
+    return SourceState(filters, digest, etag, signature), True
 
 
-def _parse(data: bytes) -> tuple[dict[str, bool], dict[str, bool]]:
-    exact = {}
-    wildcard = {}
-    for raw_line in data.decode("utf-8").splitlines():
-        line = raw_line.strip().lower()
-        if not line or line.startswith(("!", "#", ";", "[")):
+def _cached_state(
+    source: Source,
+    previous: SourceState | None,
+    cancel_event: threading.Event,
+) -> tuple[SourceState | None, bool]:
+    entry = read_cache(source.url)
+    if entry is None:
+        return previous, False
+    data = decode_payload(entry.payload, entry.encoding)
+    return _parse_state(data, previous, cancel_event, etag=entry.etag)
+
+
+def _local_state(
+    source: Source,
+    previous: SourceState | None,
+    cancel_event: threading.Event,
+) -> tuple[SourceState, bool]:
+    try:
+        stat = source.path.stat()
+    except OSError as exc:
+        msg = f"could not read blocklist {source.path}: {exc}"
+        raise BlocklistError(msg) from exc
+    signature = (stat.st_mtime_ns, stat.st_size)
+    if previous is not None and previous.signature == signature:
+        return previous, False
+    data = read_local(source.path)
+    return _parse_state(data, previous, cancel_event, signature=signature)
+
+
+def _process_update(
+    update: SourceUpdate,
+    previous: SourceState | None,
+    cancel_event: threading.Event,
+) -> tuple[SourceState | None, bool]:
+    source = update.source
+    if source.path is not None:
+        return _local_state(source, previous, cancel_event)
+    if update.use_cache or (update.unchanged and previous is None):
+        return _cached_state(source, previous, cancel_event)
+    if update.unchanged:
+        return previous, False
+    download = Download(update.payload, update.encoding, update.etag)
+    data = decode_payload(download.payload, download.encoding)
+    state, changed = _parse_state(data, previous, cancel_event, etag=download.etag)
+    write_cache(download, source.url)
+    return state, changed
+
+
+def _build_runtime(
+    updates: list[SourceUpdate],
+    previous: Runtime,
+    cancel_event: threading.Event,
+) -> tuple[Runtime, bool, list[str]]:
+    states = dict(previous.states)
+    changed = False
+    errors = []
+    for update in updates:
+        if cancel_event.is_set():
+            raise FilterBuildCancelledError
+        source = update.source
+        if update.error is not None:
+            errors.append(update.error)
             continue
-        line = line.split()[0].removeprefix("||")
         try:
-            name, is_wildcard = _domain(line)
-        except dns.exception.DNSException, UnicodeError, ValueError:
+            state, source_changed = _process_update(
+                update,
+                states.get(source.key),
+                cancel_event,
+            )
+        except (BlocklistError, UnicodeError) as exc:
+            errors.append(str(exc))
             continue
-        target = wildcard if is_wildcard else exact
-        target[name] = True
-    return exact, wildcard
-
-
-def _download(url: str) -> bytes:
-    parsed = urlsplit(url)
-    host = parsed.hostname
-    if host is None:
-        msg = f"invalid blocklist URL {url!r}"
-        raise BlocklistError(msg)
-    port = parsed.port or (HTTPS_PORT if parsed.scheme == "https" else HTTP_PORT)
-    path = parsed.path or "/"
-    if parsed.query:
-        path = f"{path}?{parsed.query}"
-    connection_class = (
-        http.client.HTTPSConnection
-        if parsed.scheme == "https"
-        else http.client.HTTPConnection
+        if state is not None:
+            states[source.key] = state
+            changed = changed or source_changed
+    if not changed:
+        return Runtime(previous.filters, states), False, errors
+    active = tuple(
+        states[update.source.key].filters
+        for update in updates
+        if update.source.key in states
     )
+    filters = merge_filters(
+        active,
+        cancel_event=cancel_event,
+    )
+    return Runtime(filters, states), True, errors
+
+
+async def _apply_updates(updates: list[SourceUpdate]) -> bool:
+    if not updates:
+        return False
+    previous = CONFIG.get("runtime", _EMPTY_RUNTIME)
+    cancel_event = threading.Event()
     try:
-        connection = connection_class(host, port, timeout=DOWNLOAD_TIMEOUT)
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        msg = f"could not download blocklist {url}: {exc}"
-        raise BlocklistError(msg) from exc
-    try:
-        connection.request("GET", path, headers={"User-Agent": "namerite"})
-        response = connection.getresponse()
-        if response.status != HTTP_OK:
-            msg = f"blocklist {url} returned HTTP {response.status}"
-            raise BlocklistError(msg)
-        data = response.read(MAX_LIST_BYTES + 1)
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        msg = f"could not download blocklist {url}: {exc}"
-        raise BlocklistError(msg) from exc
+        with trio.fail_after(BUILD_TIMEOUT):
+            runtime, changed, errors = await trio.to_thread.run_sync(
+                _build_runtime,
+                updates,
+                previous,
+                cancel_event,
+                abandon_on_cancel=True,
+            )
+    except trio.TooSlowError, FilterBuildCancelledError:
+        logger.warning("blocklist build timed out; retaining previous filters")
+        return False
     finally:
-        connection.close()
-    if len(data) > MAX_LIST_BYTES:
-        msg = f"blocklist {url} is too large"
-        raise BlocklistError(msg)
-    return data
+        cancel_event.set()
+    CONFIG["runtime"] = runtime
+    for error in errors:
+        logger.warning("%s", error)
+    if changed:
+        logger.info(
+            "active blocklist contains rules from %d sources",
+            len(runtime.states),
+        )
+    return changed
+
+
+async def _fetch_remote(
+    client: httpx.AsyncClient,
+    source: Source,
+    previous: SourceState | None,
+    results: dict[str, SourceUpdate],
+) -> None:
+    try:
+        downloaded = await _download(
+            client,
+            source.url,
+            None if previous is None else previous.etag,
+        )
+    except BlocklistError as exc:
+        results[source.key] = SourceUpdate(source, error=str(exc))
+        return
+    if downloaded is None:
+        results[source.key] = SourceUpdate(source, unchanged=True)
+        return
+    results[source.key] = SourceUpdate(
+        source,
+        downloaded.payload,
+        downloaded.encoding,
+        downloaded.etag,
+    )
+
+
+async def _updates_from_network() -> list[SourceUpdate]:
+    sources = CONFIG.get("sources", ())
+    previous = CONFIG.get("runtime", _EMPTY_RUNTIME)
+    results = {
+        source.key: SourceUpdate(source)
+        for source in sources
+        if source.path is not None
+    }
+    remote = [source for source in sources if source.url is not None]
+    if remote:
+        async with _create_client() as client, trio.open_nursery() as nursery:
+            for source in remote:
+                nursery.start_soon(
+                    _fetch_remote,
+                    client,
+                    source,
+                    previous.states.get(source.key),
+                    results,
+                )
+    return [results[source.key] for source in sources]
+
+
+async def load_cached() -> None:
+    """Load available local and cached lists without any network access."""
+    updates = [
+        SourceUpdate(source, use_cache=source.url is not None)
+        for source in CONFIG.get("sources", ())
+    ]
+    await _apply_updates(updates)
+
+
+async def refresh() -> None:
+    """Refresh every source and atomically apply changed parsed structures."""
+    if CONFIG.get("sources"):
+        await _apply_updates(await _updates_from_network())
 
 
 async def load() -> None:
-    """Download and activate all configured blocklists."""
-    async with _LOAD_LOCK:
-        loaded = CONFIG.setdefault("loaded", set())
-        pending = [url for url in CONFIG.get("urls", []) if url not in loaded]
-        if not pending:
-            return
-        exact = dict(CONFIG.get("exact", {}))
-        wildcard = dict(CONFIG.get("wildcard", {}))
-        for url in pending:
-            new_exact, new_wildcard = await trio.to_thread.run_sync(
-                lambda source=url: _parse(_download(source)),
-            )
-            exact.update(new_exact)
-            wildcard.update(new_wildcard)
-        CONFIG["exact"] = exact
-        CONFIG["wildcard"] = wildcard
-        loaded.update(pending)
+    """Load cached sources, then refresh all remote sources for one-shot use."""
+    await load_cached()
+    await refresh()
+
+
+async def run() -> None:
+    """Refresh configured sources immediately and then once per hour."""
+    if not CONFIG.get("sources"):
+        return
+    while True:
+        await refresh()
+        await trio.sleep(REFRESH_INTERVAL)
 
 
 def blocked(name: dns.name.Name) -> bool:
-    """Return whether a name or any parent is blocked."""
+    """Return whether the currently active combined filters block a name."""
     text = name.canonicalize().to_text(omit_final_dot=True)
-    labels = text.split(".")
-    for index in range(len(labels)):
-        candidate = ".".join(labels[index:])
-        if candidate in CONFIG.get("exact", {}):
-            return True
-        if index and candidate in CONFIG.get("wildcard", {}):
-            return True
-    return False
+    runtime = CONFIG.get("runtime", _EMPTY_RUNTIME)
+    return runtime.filters.blocked(text)
