@@ -138,9 +138,10 @@ responses are decoded with Python's built-in decoder.
 
 ## HTTPS and certificates
 
-Use `--cert DIR` to load `fullchain.pem` and `privkey.pem` from a directory.
-Namerite reloads them every minute, so renewed certificates are picked up
-without restarting.
+Use `--cert DIR` to load `fullchain.pem` and `privkey.pem` from a directory,
+or one matching `domain.name.crt` and `domain.name.key` pair. Mixing the two
+naming schemes is rejected. Namerite reloads certificates every minute, so
+renewed certificates are picked up without restarting.
 
 Add `--https` to serve DoH over HTTPS on port 443 using both HTTP/1.1 and
 HTTP/3. It requires `--cert`:

@@ -808,3 +808,29 @@ def test_application_logging_is_unprefixed_and_third_party_is_warning(capsys):
     logging.getLogger("namerite.adblock").info("🛡️ Updated test")
     logging.getLogger("httpx").info("HTTP Request: GET https://example.test")
     assert capsys.readouterr().err == "🛡️ Updated test\n"
+
+
+def test_tls_caddy_layout_and_scheme_validation(tmp_path):
+    certificate, key = tls._generate()
+    directory = tmp_path / "caddy"
+    directory.mkdir()
+    (directory / "domain.test.crt").write_bytes(certificate)
+    (directory / "domain.test.key").write_bytes(key)
+    assert tls.material(str(directory)) == (
+        str(directory / "domain.test.crt"),
+        str(directory / "domain.test.key"),
+    )
+    (directory / "fullchain.pem").write_bytes(certificate)
+    STATE.runtime.tls_material = None
+    with pytest.raises(FileNotFoundError, match="mixes certificate naming schemes"):
+        tls.material(str(directory))
+    (directory / "fullchain.pem").unlink()
+    (directory / "other.test.crt").write_bytes(certificate)
+    STATE.runtime.tls_material = None
+    with pytest.raises(FileNotFoundError, match="one .crt/.key pair"):
+        tls.material(str(directory))
+    (directory / "other.test.crt").unlink()
+    (directory / "domain.test.key").unlink()
+    STATE.runtime.tls_material = None
+    with pytest.raises(FileNotFoundError, match="one .crt/.key pair"):
+        tls.material(str(directory))

@@ -56,13 +56,32 @@ def material(tls_dir: str | None = None) -> tuple[str, str]:
         return STATE.runtime.tls_material
     if tls_dir:
         directory = Path(tls_dir)
-        certificate_path = directory / "fullchain.pem"
-        key_path = directory / "privkey.pem"
-        if not certificate_path.is_file() or not key_path.is_file():
-            msg = f"{directory} must contain fullchain.pem and privkey.pem"
-            raise FileNotFoundError(
-                msg,
+        classic_certificate = directory / "fullchain.pem"
+        classic_key = directory / "privkey.pem"
+        classic_used = classic_certificate.exists() or classic_key.exists()
+        certificates = sorted(directory.glob("*.crt"))
+        domain_used = bool(certificates) or any(directory.glob("*.key"))
+        if classic_used and domain_used:
+            msg = f"{directory} mixes certificate naming schemes"
+            raise FileNotFoundError(msg)
+        if classic_used:
+            certificate_path = classic_certificate
+            key_path = classic_key
+        elif len(certificates) == 1:
+            certificate_path = certificates[0]
+            key_path = certificate_path.with_suffix(".key")
+        else:
+            msg = (
+                f"{directory} must contain fullchain.pem and privkey.pem "
+                "or one .crt/.key pair"
             )
+            raise FileNotFoundError(msg)
+        if not certificate_path.is_file() or not key_path.is_file():
+            msg = (
+                f"{directory} must contain fullchain.pem and privkey.pem "
+                "or one .crt/.key pair"
+            )
+            raise FileNotFoundError(msg)
         STATE.runtime.tls_material = (str(certificate_path), str(key_path))
         return STATE.runtime.tls_material
     if STATE.runtime.tls_tempdir is None:
