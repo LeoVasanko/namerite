@@ -22,6 +22,7 @@ from namerite import (
     transport,
     wire,
 )
+from namerite import tls
 from namerite.state import STATE, Runtime
 from tests.support import PORT_OVERRIDES
 
@@ -31,7 +32,6 @@ MUTABLE_MAPS = (
     adblock.CONFIG,
     forward.CONFIG,
     STATE.doq_connections,
-    STATE.doq_managers,
     STATE.endpoints,
     STATE.inflight,
     STATE.nodata,
@@ -162,3 +162,11 @@ def isolate_runtime(monkeypatch, tmp_path):
                 logger.addHandler(handler)
         logger.propagate = propagate
         logger.setLevel(level)
+
+
+@pytest.fixture
+def cert(tmp_path):
+    certificate, key = tls._generate()
+    path = tmp_path / "local.pem"
+    path.write_bytes(certificate + key)
+    return str(path)

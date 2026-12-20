@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 import dns.message
 import dns.name
@@ -12,13 +12,19 @@ import dns.rdataclass
 import dns.rdatatype
 import dns.rrset
 import msgspec
-
-if TYPE_CHECKING:
-    import trio
+import trio
 
 Purpose = Literal["client", "internal", "refresh"]
 MAX_RECORD_TTL = 7 * 24 * 3600
 MIN_REFRESH_INTERVAL = 24 * 3600.0
+
+
+def monotonic() -> float:
+    """Return Trio's clock during a run and the system monotonic clock otherwise."""
+    try:
+        return trio.current_time()
+    except RuntimeError:
+        return time.monotonic()
 
 
 def refresh_delay(ttl: int) -> float:
@@ -307,7 +313,7 @@ class ResolutionContext(msgspec.Struct):
 
     def remaining(self) -> float:
         """Return seconds remaining before the deadline."""
-        remaining = self.deadline - time.monotonic()
+        remaining = self.deadline - monotonic()
         if remaining <= 0:
             msg = "resolution deadline exceeded"
             raise ResolutionTimeoutError(msg)
@@ -382,7 +388,9 @@ def error_with_trace(
     if isinstance(error, ResolutionError):
         error.trace = trace
         return error
-    return ResolutionError(str(error) or type(error).__name__, trace=trace)
+    wrapped = ResolutionError(str(error) or type(error).__name__, trace=trace)
+    wrapped.__cause__ = error
+    return wrapped
 
 
 class UnexpectedResolutionError(Exception):

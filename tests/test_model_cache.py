@@ -258,8 +258,10 @@ def test_delegation_and_model_edges():
     expected = ResolutionError("expected")
     assert error_with_trace(expected, (step,)) is expected
     assert expected.trace == (step,)
-    wrapped = error_with_trace(OSError("offline"), (step,))
+    cause = OSError("offline")
+    wrapped = error_with_trace(cause, (step,))
     assert wrapped.trace == (step,)
+    assert wrapped.__cause__ is cause
     unexpected = UnexpectedResolutionError(RuntimeError("boom"), (step,), reported=True)
     assert unexpected.reported
     assert isinstance(unexpected.__cause__, RuntimeError)

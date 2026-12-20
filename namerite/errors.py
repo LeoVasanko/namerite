@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dns.exception
 import trio
-from dns.quic._common import UnexpectedEOF
 
 from .model import ResolutionError
 
@@ -16,7 +15,6 @@ EXPECTED_ERRORS = (
     trio.TooSlowError,
     trio.BrokenResourceError,
     trio.ClosedResourceError,
-    UnexpectedEOF,
 )
 
 

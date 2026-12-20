@@ -222,22 +222,15 @@ def test_transport_scores_and_attempt_protocols(monkeypatch):
 async def test_attempt_protocols_and_server_edges(monkeypatch):
     key = QueryKey.make("example.test", "A")
     response = dns.message.make_response(dns.message.make_query(key.name, key.rdtype))
-    send, receive = trio.open_memory_channel(2)
-    for protocol, exchange in (
-        ("dot", transport._dot_exchange),
-        ("doq", transport._doq_exchange),
-    ):
-        monkeypatch.setattr(
-            transport, exchange.__name__, AsyncMock(return_value=response)
-        )
-        await transport._attempt(
+    monkeypatch.setattr(transport, "_encrypted", AsyncMock(return_value=response))
+    for protocol in ("dot", "doq"):
+        result = await transport._attempt(
             key,
             transport.UpstreamEndpoint("127.0.0.1", protocol, delay=0.001),
             resolution_context(),
-            send,
+            object(),
         )
-    assert (await receive.receive())[0] is True
-    assert (await receive.receive())[0] is True
+        assert result.response is response and not result.probe
     response = dns.message.make_response(dns.message.make_query("example.test", "A"))
     key_obj, error = server._request_key(response)
     assert key_obj is None and error.rcode() == dns.rcode.FORMERR
@@ -313,22 +306,21 @@ async def test_encrypted_invalid_responses_and_probe_scheduling(monkeypatch):
     key = QueryKey.make("example.test", "A")
     response = dns.message.make_response(dns.message.make_query(key.name, "A"))
     response.id ^= 1
-    monkeypatch.setattr(
-        transport.dns.asyncquery, "tls", AsyncMock(return_value=response)
-    )
-    with pytest.raises(InvalidResponseError):
-        await transport._dot_exchange(key, "127.0.0.1", resolution_context())
-    monkeypatch.setattr(transport, "_doq_connection", lambda _: object())
-    monkeypatch.setattr(
-        transport.dns.asyncquery, "quic", AsyncMock(return_value=response)
-    )
-    with pytest.raises(InvalidResponseError):
-        await transport._doq_exchange(key, "127.0.0.1", resolution_context())
+    session = SimpleNamespace(exchange=AsyncMock(return_value=response.to_wire()))
+    pool = SimpleNamespace(get=lambda peer: session, sessions={})
+    for protocol in ("dot", "doq"):
+        with pytest.raises(InvalidResponseError):
+            await transport._encrypted(
+                key,
+                transport.UpstreamEndpoint("127.0.0.1", protocol),
+                resolution_context(),
+                pool,
+            )
 
     response = dns.message.make_response(dns.message.make_query(key.name, "A"))
 
-    async def attempt(_key, endpoint, _context, send):
-        await send.send((True, response, endpoint.address, endpoint.protocol))
+    async def attempt(_key, endpoint, _context, _pool):
+        return transport._Result(endpoint.address, endpoint.protocol, response)
 
     monkeypatch.setattr(transport, "_attempt", attempt)
     monkeypatch.setattr(transport.probes, "selection", lambda _: (["udp"], ["dot"]))
@@ -345,8 +337,8 @@ async def test_encrypted_invalid_responses_and_probe_scheduling(monkeypatch):
 async def test_query_trace_failure_timeout_and_nameserver_retry(monkeypatch):
     key = QueryKey.make("example.test", "A")
 
-    async def fail(_key, endpoint, _context, send):
-        await send.send((False, "offline", endpoint.address, endpoint.protocol))
+    async def fail(_key, endpoint, _context, _pool):
+        return transport._Result(endpoint.address, endpoint.protocol, error="offline")
 
     monkeypatch.setattr(transport, "_attempt", fail)
     monkeypatch.setattr(transport.probes, "selection", lambda _: (["udp"], []))
@@ -365,9 +357,8 @@ async def test_query_trace_failure_timeout_and_nameserver_retry(monkeypatch):
     monkeypatch.setattr(transport, "_attempt", slow)
     context = resolution_context(timeout=0.01)
     async with runtime():
-        with pytest.raises(ExceptionGroup) as error:
+        with pytest.raises(ResolutionTimeoutError):
             await transport.query_authoritative(key, ["127.0.0.1"], context)
-    assert isinstance(error.value.exceptions[0], ResolutionTimeoutError)
     assert tuple(context.trace) == (UpstreamStep("127.0.0.1", "udp", None, None),)
 
     nsname = dns.name.from_text("ns.example.test.")

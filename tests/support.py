@@ -28,6 +28,7 @@ from namerite.model import (
     RecordSource,
     ResolutionContext,
     RRsetData,
+    monotonic,
 )
 from namerite.state import STATE
 
@@ -87,7 +88,7 @@ def delegation(zone=dns.name.root, address="127.0.0.1", ttl=3600):
 
 def resolution_context(*, timeout=2.0, purpose="client", dnssec=False):
     return ResolutionContext(
-        time.monotonic() + timeout,
+        monotonic() + timeout,
         purpose,
         dnssec=dnssec,
     )

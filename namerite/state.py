@@ -7,7 +7,6 @@ from collections import Counter
 from typing import TYPE_CHECKING
 
 import dns.name
-import dns.quic
 import dns.rdata
 import msgspec
 
@@ -45,13 +44,6 @@ class Runtime(msgspec.Struct):
     dot_ssl_context: ssl.SSLContext | None = None
 
 
-class DoqSession(msgspec.Struct):
-    """Retained DNS-over-QUIC manager and connection."""
-
-    manager: dns.quic.TrioQuicManager
-    connection: dns.quic.TrioQuicConnection
-
-
 class ResolverState(msgspec.Struct):
     """All mutable process-wide resolver state."""
 
@@ -75,7 +67,6 @@ class ResolverState(msgspec.Struct):
     cache_stats_resolutions: int = 0
     cache_stats_upstream: int = 0
     doq_connections: dict[PeerKey, Peer] = {}
-    doq_managers: dict[str, DoqSession] = {}
     stats: Counter[str] = Counter()
 
 

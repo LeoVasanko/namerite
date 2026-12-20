@@ -404,14 +404,10 @@ async def test_transport_ranking_timeout_and_rcode_failure():
         transport.QUERY_TIMEOUT = 1.0
         use_udp_only()
         context = resolution_context(timeout=0.05)
-        with pytest.raises(ExceptionGroup) as timeout_group:
+        with pytest.raises(ResolutionTimeoutError):
             await transport.query_authoritative(
                 QueryKey.make("example.test", "A"), ["127.0.0.1"], context
             )
-        assert any(
-            isinstance(error, ResolutionTimeoutError)
-            for error in timeout_group.value.exceptions
-        )
 
         async def refused(query):
             response = dns.message.make_response(query)

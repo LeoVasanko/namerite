@@ -105,7 +105,6 @@ def _request_failure(
     if trace is not None and not trace:
         trace.extend(failure_trace)
     if isinstance(error, EXPECTED_ERRORS):
-        logger.info("resolution failed for %s %s: %s", key.name, key.type_name, error)
         return error_response(query, dns.rcode.SERVFAIL), None
     return error_response(query, dns.rcode.SERVFAIL), ResolutionResult(
         key,
@@ -143,6 +142,7 @@ async def handle_request(
             )
         failure = exc
     except EXPECTED_ERRORS as exc:
+        logger.exception("resolution failed for %s %s", key.name, key.type_name)
         failure = exc
     except Exception as exc:
         logger.exception("unexpected error resolving %s %s", key.name, key.type_name)

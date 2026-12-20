@@ -85,7 +85,7 @@ class ResponseContext(msgspec.Struct):
 
 def _context(purpose: Purpose) -> ResolutionContext:
     return ResolutionContext(
-        time.monotonic() + RESOLUTION_TIMEOUT,
+        trio.current_time() + RESOLUTION_TIMEOUT,
         purpose,
         dnssec=DNSSEC,
     )
@@ -689,7 +689,7 @@ async def _resolve(
                     ),
                     current.name,
                     current.type_name,
-                    exc or type(exc).__name__,
+                    str(exc) or type(exc).__name__,
                 )
         if result is None:
             result = await _iterate(current, context)

@@ -274,7 +274,7 @@ async def test_query_failures_and_health_tracking():
         transport.QUERY_TIMEOUT = 0.02
         resolver.RESOLUTION_TIMEOUT = 0.05
         use_udp_only()
-        with pytest.raises(UpstreamError):
+        with pytest.raises(ResolutionTimeoutError):
             await transport.query_authoritative(
                 QueryKey.make("example.test", "A"),
                 ["127.0.0.1"],

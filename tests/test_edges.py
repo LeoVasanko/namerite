@@ -146,26 +146,10 @@ async def test_transport_failures_and_exact_eof():
             "fail",
             "timeout",
         }
+        service = transport._service()
         await transport.close_encrypted_sessions()
-        assert not STATE.doq_managers
+        assert not service.pool.sessions and not service.pool.workers
         silent.close()
-
-
-@pytest.mark.trio
-async def test_doq_close_completes_after_worker_error():
-    async with trio.open_nursery() as nursery:
-        manager = transport._DoqManager(nursery)
-        connection, _ = manager._connect("127.0.0.1", 853)
-
-        async def fail():
-            raise RuntimeError("worker boom")
-
-        connection._worker = fail
-        with pytest.raises(ExceptionGroup):
-            await connection.run()
-        with trio.fail_after(1):
-            await connection.close()
-        nursery.cancel_scope.cancel()
 
 
 @pytest.mark.trio
@@ -178,14 +162,14 @@ async def test_doq_worker_network_error_preserves_udp_race(monkeypatch, error):
     key = QueryKey.make("example.test", "A")
     response = dns.message.make_response(dns.message.make_query(key.name, key.rdtype))
     doq_finished = trio.Event()
-    original_doq_exchange = transport._doq_exchange
+    original_encrypted = transport._encrypted
 
     async def fail_recv(*args):
         raise error
 
-    async def doq_exchange(*args):
+    async def encrypted(*args):
         try:
-            return await original_doq_exchange(*args)
+            return await original_encrypted(*args)
         finally:
             doq_finished.set()
 
@@ -194,10 +178,11 @@ async def test_doq_worker_network_error_preserves_udp_race(monkeypatch, error):
         return response
 
     monkeypatch.setattr(trio._socket._SocketType, "recv", fail_recv)
-    monkeypatch.setattr(transport, "_doq_exchange", doq_exchange)
+    monkeypatch.setattr(transport, "_encrypted", encrypted)
     monkeypatch.setattr(transport, "_udp_exchange", udp_exchange)
     monkeypatch.setattr(probes, "PROTOCOLS", ("doq",))
     async with runtime():
+        service = transport._service()
         result, address, protocol = await transport.query_authoritative(
             key,
             ["127.0.0.1"],
@@ -207,7 +192,7 @@ async def test_doq_worker_network_error_preserves_udp_race(monkeypatch, error):
     assert result is response
     assert (address, protocol) == ("127.0.0.1", "udp")
     assert STATE.probe_states[EndpointKey("127.0.0.1", "doq")].status == "fail"
-    assert not STATE.doq_managers
+    assert not service.pool.sessions and not service.pool.workers
 
 
 @pytest.mark.trio

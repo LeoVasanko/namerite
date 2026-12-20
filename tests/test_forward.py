@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import http.client
 import time
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import dns.exception
 import dns.flags
 import dns.message
 import dns.name
@@ -16,8 +14,6 @@ import pytest
 import trio
 
 from namerite import __main__ as cli
-from dns.quic._common import UnexpectedEOF
-
 from namerite import forward, resolver, transport
 from namerite.model import (
     NegativeKey,
@@ -26,7 +22,7 @@ from namerite.model import (
     UpstreamError,
     UpstreamStep,
 )
-from namerite.state import STATE, DoqSession
+from namerite.state import STATE
 from namerite.wire import make_upstream_query
 from tests.support import (
     LocalAuthoritative,
@@ -347,7 +343,8 @@ async def test_forward_response_validation(monkeypatch):
     query = dns.message.make_query(key.name, key.rdtype)
     response = dns.message.make_response(query)
     response.id ^= 1
-    monkeypatch.setattr(forward.dns.asyncquery, "udp", AsyncMock(return_value=response))
+    udp = AsyncMock(return_value=response)
+    monkeypatch.setattr(transport, "udp_exchange", udp)
     upstream = forward.Upstream("udp", "127.0.0.1", 53)
     with pytest.raises(UpstreamError, match="does not match"):
         await forward._endpoint(query, upstream, "127.0.0.1", resolution_context())
@@ -355,7 +352,7 @@ async def test_forward_response_validation(monkeypatch):
     response.set_rcode(dns.rcode.SERVFAIL)
     with pytest.raises(UpstreamError, match="SERVFAIL"):
         await forward._endpoint(query, upstream, "127.0.0.1", resolution_context())
-    assert STATE.stats["upstream_udp_queries"] == 2
+    assert udp.await_count == 2
 
 
 @pytest.mark.trio
@@ -365,15 +362,15 @@ async def test_forward_tcp_truncation(monkeypatch):
     truncated = dns.message.make_response(query)
     truncated.flags |= dns.flags.TC
     response = dns.message.make_response(query)
-    monkeypatch.setattr(
-        forward.dns.asyncquery, "udp", AsyncMock(return_value=truncated)
-    )
-    monkeypatch.setattr(forward.dns.asyncquery, "tcp", AsyncMock(return_value=response))
+    udp = AsyncMock(return_value=truncated)
+    tcp = AsyncMock(return_value=response)
+    monkeypatch.setattr(transport, "udp_exchange", udp)
+    monkeypatch.setattr(transport, "tcp_exchange", tcp)
     upstream = forward.Upstream("udp", "127.0.0.1", 53)
     result = await forward._endpoint(query, upstream, "127.0.0.1", resolution_context())
     assert result is response
-    assert STATE.stats["upstream_udp_queries"] == 1
-    assert STATE.stats["upstream_tcp_queries"] == 1
+    assert udp.await_count == 1
+    assert tcp.await_count == 1
 
 
 @pytest.mark.trio
@@ -414,15 +411,6 @@ async def test_dot_connection_reuse(monkeypatch):
         monkeypatch.setattr(
             forward, "_addresses", AsyncMock(return_value=["127.0.0.1"])
         )
-        original = trio.open_ssl_over_tcp_stream
-        calls = 0
-
-        async def connect(*args, **kwargs):
-            nonlocal calls
-            calls += 1
-            return await original(*args, **kwargs)
-
-        monkeypatch.setattr(forward.trio, "open_ssl_over_tcp_stream", connect)
         monkeypatch.setattr(
             resolver,
             "resolve_query",
@@ -439,9 +427,10 @@ async def test_dot_connection_reuse(monkeypatch):
         for _ in range(2):
             result = await forward.query(key, resolution_context())
             assert result.answers[0].records[0].address == "192.0.2.123"
-        assert calls == 1
+        pool = transport._service().pool
+        assert len(pool.sessions) == 1
         await transport.close_encrypted_sessions()
-        assert not forward.CONFIG["dot_connections"]
+        assert not pool.sessions and not pool.workers
 
 
 @pytest.mark.trio
@@ -471,118 +460,8 @@ async def test_https_pipelining(monkeypatch):
                     QueryKey.make(f"host-{index}.example.test", "A"),
                     resolution_context(),
                 )
-        assert len(STATE.doq_managers) == 1
+        pool = transport._service().pool
+        assert len(pool.sessions) == 1
         assert STATE.stats["upstream_doh_queries"] == 12
         await transport.close_encrypted_sessions()
-        assert not STATE.doq_managers
-
-
-@pytest.mark.trio
-async def test_early_data_stream():
-    connection = object.__new__(transport._DoqConnection)
-    connection._connection = SimpleNamespace(
-        tls=SimpleNamespace(_early_data_offered=True),
-        get_next_available_stream_id=lambda _bidirectional: 7,
-    )
-    connection._streams = {}
-    connection._done = False
-    stream = await connection.make_stream(0)
-    assert stream.id() == 7
-    connection._done = True
-    with pytest.raises(UnexpectedEOF):
-        await connection.make_stream(0)
-    connection._done = False
-    connection._connection.tls._early_data_offered = False
-    connection._handshake_complete = trio.Event()
-    with pytest.raises(dns.exception.Timeout):
-        await connection.make_stream(0)
-
-
-@pytest.mark.trio
-async def test_doq_manager_retained_after_connection_error(monkeypatch):
-    manager = transport._DoqManager(STATE.runtime.nursery)
-    ticket = object()
-    manager._session_tickets[("127.0.0.1", 853)] = ticket
-    connection = SimpleNamespace(close=AsyncMock())
-    key = transport._doq_key("127.0.0.1", 853)
-    STATE.doq_managers[key] = DoqSession(manager, connection)
-    monkeypatch.setattr(
-        transport.dns.asyncquery,
-        "quic",
-        AsyncMock(side_effect=dns.exception.Timeout),
-    )
-    with pytest.raises(dns.exception.Timeout):
-        await transport._doq_exchange(
-            QueryKey.make("example.test", "A"),
-            "127.0.0.1",
-            resolution_context(),
-        )
-    connection.close.assert_awaited_once()
-    assert STATE.doq_managers[key].manager is manager
-    assert manager._session_tickets[("127.0.0.1", 853)] is ticket
-
-
-@pytest.mark.trio
-async def test_retained_stream_helpers_and_stale_close():
-    class Transport:
-        socket = SimpleNamespace(
-            getpeername=lambda: ("peer", 1),
-            getsockname=lambda: ("local", 2),
-        )
-
-    class Stream:
-        def __init__(self):
-            self.transport_stream = Transport()
-            self.certificate = "certificate"
-            self.sent = []
-            self.closed = False
-
-        async def send_all(self, data):
-            self.sent.append(data)
-
-        async def receive_some(self, size):
-            return b"x" * size
-
-        async def aclose(self):
-            self.closed = True
-
-    raw = Stream()
-    stream = forward._RetainedStream(raw)
-    await stream.sendall(b"a", None)
-    await stream.sendall(b"b", 0.01)
-    assert await stream.recv(1, None) == b"x"
-    assert await stream.recv(2, 0.01) == b"xx"
-    assert await stream.getpeername() == ("peer", 1)
-    assert await stream.getsockname() == ("local", 2)
-    assert await stream.getpeercert(0) == "certificate"
-    async with stream as current:
-        assert current is stream
-    assert raw.closed
-    session = forward.DotSession(stream, trio.Lock())
-    await forward._close_dot_session(("other", 1), session)
-
-
-@pytest.mark.trio
-async def test_dot_error_closes_session(monkeypatch):
-    class Stream:
-        def __init__(self):
-            self.closed = False
-
-        async def aclose(self):
-            self.closed = True
-
-    raw = Stream()
-    session = forward.DotSession(forward._RetainedStream(raw), trio.Lock())
-    forward.CONFIG["dot_connections"] = {("127.0.0.1", 853): session}
-    monkeypatch.setattr(forward, "_dot_connection", AsyncMock(return_value=session))
-    mock_tls = AsyncMock(side_effect=UpstreamError("failed"))
-    monkeypatch.setattr(forward.dns.asyncquery, "tls", mock_tls)
-    with pytest.raises(UpstreamError):
-        await forward._endpoint(
-            dns.message.make_query("example.test", "A"),
-            forward.Upstream("dot", "127.0.0.1", 853),
-            "127.0.0.1",
-            resolution_context(),
-        )
-    assert raw.closed
-    assert not forward.CONFIG["dot_connections"]
+        assert not pool.sessions and not pool.workers
