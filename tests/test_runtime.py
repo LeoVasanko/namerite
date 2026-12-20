@@ -573,7 +573,7 @@ async def test_tcp_client_starts_timer_after_receive(monkeypatch):
             pass
 
     await server._tcp_client(Stream())
-    assert events[0][0] == "T53"
+    assert events[0][0] == "53t"
     assert events[0][1].started == 100.25
 
 

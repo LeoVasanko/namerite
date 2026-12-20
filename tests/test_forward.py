@@ -190,7 +190,7 @@ async def test_forward_protocols(kind, monkeypatch):
         assert forwarded.trace == (
             UpstreamStep(
                 "127.0.0.1",
-                "doh" if kind in {"http", "https"} else kind,
+                {"http": "doh", "https": "h3"}.get(kind, kind),
                 None,
                 None,
             ),

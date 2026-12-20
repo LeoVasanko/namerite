@@ -139,32 +139,42 @@ def test_access_sources_chains_and_statuses(caplog):
         key, dns.rcode.NOERROR, raw=dns.message.Message(), trace=(first, second)
     )
     assert access._chain(traced) == "⟫ ns.root.test. ⟫ DoQ 192.0.2.2"
+    assert (
+        access._chain(
+            None,
+            (
+                UpstreamStep("192.0.2.3", "doh", dns.name.root, None),
+                UpstreamStep("192.0.2.4", "h3", dns.name.root, None),
+            ),
+        )
+        == "⟫ DoH 192.0.2.3 ⟫ DoH3 192.0.2.4"
+    )
     assert access._chain(None, (first,)) == "⟫ ns.root.test."
     assert access._chain(None) == "⟫ -"
     query = dns.message.make_query(key.name, key.rdtype)
     with caplog.at_level(logging.INFO, logger="namerite.access"):
         access.log(
-            "U53", "127.0.0.1", access.AccessEvent(query, time.monotonic(), traced)
+            "53u", "127.0.0.1", access.AccessEvent(query, time.monotonic(), traced)
         )
         access.log(
-            "U53",
+            "53u",
             "127.0.0.1",
             access.AccessEvent(
                 query, time.monotonic(), ResolutionResult(key, dns.rcode.NOERROR)
             ),
         )
         access.log(
-            "U53",
+            "53u",
             "127.0.0.1",
             access.AccessEvent(
                 query, time.monotonic(), ResolutionResult(key, dns.rcode.NXDOMAIN)
             ),
         )
         access.log(
-            "U53", "127.0.0.1", access.AccessEvent(query, time.monotonic(), None)
+            "53u", "127.0.0.1", access.AccessEvent(query, time.monotonic(), None)
         )
         access.log(
-            "U53",
+            "53u",
             "127.0.0.1",
             access.AccessEvent(
                 query,
@@ -177,7 +187,7 @@ def test_access_sources_chains_and_statuses(caplog):
             "127.0.0.1",
             access.AccessEvent(None, time.monotonic(), None, http_status=400),
         )
-    assert caplog.records[0].message.startswith("🔍 U53")
+    assert caplog.records[0].message.startswith("🔍 53u")
     assert "⟫ ns.root.test. ⟫ DoQ 192.0.2.2 ✅" in caplog.text
     assert "cached ✅" in caplog.text
     assert "cached ⚠️" in caplog.text

@@ -280,7 +280,11 @@ def _result(
     _negative(key, response, authority, context)
     step = UpstreamStep(
         address or upstream.host,
-        "doh" if upstream.protocol in {"http", "https"} else upstream.protocol,
+        "h3"
+        if upstream.protocol == "https"
+        else "doh"
+        if upstream.protocol == "http"
+        else upstream.protocol,
         None,
         None,
     )

@@ -157,7 +157,7 @@ async def _send_http_response(
     if response.body:
         peer.http.send_data(stream_id, response.body, end_stream=True)
     access.log(
-        "H3",
+        "DoH3",
         access.source_ip(key.address),
         access.AccessEvent(
             response.query,

@@ -231,7 +231,7 @@ async def _send_udp_response(
         STATE.stats["udp_responses"] += 1
     except OSError as exc:
         logger.debug("could not send UDP response to %s: %s", address, exc)
-    access.log("U53", access.source_ip(address), event)
+    access.log("53u", access.source_ip(address), event)
 
 
 async def _udp_reply(
@@ -307,7 +307,7 @@ def _peer_address(stream: object) -> access.PeerAddress:
     return None
 
 
-async def _tcp_client(stream: trio.SocketStream, protocol: str = "T53") -> None:
+async def _tcp_client(stream: trio.SocketStream, protocol: str = "53t") -> None:
     async with stream:
         while True:
             try:

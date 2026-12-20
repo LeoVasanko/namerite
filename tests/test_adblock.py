@@ -263,7 +263,7 @@ async def test_adblock_resolution_and_logging(caplog):
     assert STATE.cache_hit_rate == 1.0
     query = dns.message.make_query("ads.example.org", "A")
     with caplog.at_level(logging.INFO, logger="namerite.access"):
-        access.log("U53", "127.0.0.1", access.AccessEvent(query, 0.0, result))
+        access.log("53u", "127.0.0.1", access.AccessEvent(query, 0.0, result))
     assert "blocked 🚫" in caplog.text
     assert "cached" not in caplog.text
 
