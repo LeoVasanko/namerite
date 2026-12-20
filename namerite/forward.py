@@ -303,7 +303,7 @@ async def _endpoint(
             timeout=timeout,
             one_rr_per_rrset=True,
             client=transport.retained_doq_connection(
-                upstream.host,
+                address,
                 upstream.port,
                 server_name=upstream.host,
                 h3=True,
@@ -411,10 +411,6 @@ async def _query_upstream(
     upstream: Upstream,
     context: ResolutionContext,
 ) -> ResolutionResult:
-    if upstream.protocol == "https":
-        with trio.fail_after(min(FORWARD_TIMEOUT, context.remaining())):
-            response = await _endpoint(query, upstream, None, context)
-            return _result(key, response, upstream, None, context)
     addresses = await _addresses(upstream)
     if not addresses:
         msg = "recursive upstream has no addresses"
