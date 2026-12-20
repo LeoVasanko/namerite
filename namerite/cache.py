@@ -13,6 +13,7 @@ import dns.rdatatype
 import dns.rdtypes.ANY.CNAME
 import msgspec
 
+from . import adblock
 from .model import (
     Delegation,
     NegativeEntry,
@@ -362,6 +363,9 @@ def cached_chain(key: QueryKey, policy: CachePolicy) -> ResolutionResult | None:
         if result is None:
             return None
         answers.extend(result.answers)
+        blocked = adblock.blocked_result(key, tuple(answers))
+        if blocked is not None:
+            return blocked
         stale = stale or result.stale
         if result.next_name is None:
             return ResolutionResult(

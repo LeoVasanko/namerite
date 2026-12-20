@@ -659,7 +659,14 @@ async def _resolve(
             msg = "CNAME/DNAME loop detected"
             raise InvalidResponseError(msg)
         seen.add(current.name)
-        cached = (
+        blocked = adblock.blocked_result(
+            key,
+            tuple(collected),
+            name=current.name,
+        )
+        if blocked is not None:
+            return blocked
+        result = (
             None
             if force_refresh and current == key
             else cached_result(
@@ -671,21 +678,7 @@ async def _resolve(
                 ),
             )
         )
-        if cached is not None:
-            collected.extend(cached.answers)
-            if cached.next_name is None:
-                return ResolutionResult(
-                    key,
-                    cached.rcode,
-                    tuple(collected),
-                    cached.authority,
-                    stale=cached.stale,
-                    raw=cached.raw,
-                )
-            current = QueryKey(cached.next_name, key.rdtype, key.rdclass)
-            continue
-
-        if forward.CONFIG.get("upstreams"):
+        if result is None and forward.CONFIG.get("upstreams"):
             try:
                 result = await forward.query(current, context)
             except EXPECTED_ERRORS as exc:
@@ -698,23 +691,13 @@ async def _resolve(
                     current.type_name,
                     exc or type(exc).__name__,
                 )
-            else:
-                collected.extend(result.answers)
-                if result.next_name is None:
-                    return ResolutionResult(
-                        key,
-                        result.rcode,
-                        tuple(collected),
-                        result.authority,
-                        stale=result.stale,
-                        raw=result.raw,
-                        trace=result.trace,
-                    )
-                current = QueryKey(result.next_name, key.rdtype, key.rdclass)
-                continue
-
-        result = await _iterate(current, context)
+        if result is None:
+            result = await _iterate(current, context)
         collected.extend(result.answers)
+        blocked = adblock.blocked_result(key, tuple(collected))
+        if blocked is not None:
+            blocked.trace = result.trace
+            return blocked
         if result.next_name is None:
             return ResolutionResult(
                 key,
@@ -723,6 +706,7 @@ async def _resolve(
                 result.authority,
                 stale=result.stale,
                 raw=result.raw,
+                trace=result.trace,
             )
         current = QueryKey(result.next_name, key.rdtype, key.rdclass)
     msg = "alias depth limit exceeded"
@@ -812,10 +796,7 @@ async def _run_flight(
 
 
 def _adblock_result(key: QueryKey) -> ResolutionResult | None:
-    if not adblock.blocked(key.name):
-        return None
-    STATE.stats["blocked_queries"] += 1
-    return ResolutionResult(key, dns.rcode.NXDOMAIN, blocked=True)
+    return adblock.blocked_result(key)
 
 
 async def resolve_query(

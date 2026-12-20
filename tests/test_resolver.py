@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from unittest.mock import AsyncMock
 
 import dns.flags
 import dns.message
@@ -12,7 +13,7 @@ import dns.rrset
 import pytest
 import trio
 
-from namerite import resolver, server, transport, wire
+from namerite import adblock, adguard, forward, resolver, server, transport, wire
 from namerite.model import (
     InvalidResponseError,
     QueryKey,
@@ -418,3 +419,159 @@ async def test_server_request_validation_and_cached_answers():
     assert result is not None
     malformed = server.formerr_wire(b"\x01")
     assert dns.message.from_wire(malformed).rcode() == dns.rcode.FORMERR
+
+
+def activate_adblock(data: bytes) -> None:
+    filters = adguard.parse(data, include_combined=False).filters
+    adblock.CONFIG["runtime"] = adblock.Runtime(filters, {})
+
+
+@pytest.mark.trio
+async def test_cname_target_is_blocked_before_querying_target():
+    async def handler(query):
+        name = query.question[0].name.canonicalize().to_text()
+        response = dns.message.make_response(query)
+        response.flags |= dns.flags.AA
+        if name == "benign.test.":
+            response.answer.append(
+                dns.rrset.from_text(name, 60, "IN", "CNAME", "middle.test.")
+            )
+        elif name == "middle.test.":
+            response.answer.append(
+                dns.rrset.from_text(name, 60, "IN", "CNAME", "ads.tracker.test.")
+            )
+        else:
+            response.answer.append(
+                dns.rrset.from_text(name, 60, "IN", "A", "192.0.2.8")
+            )
+        return response
+
+    activate_adblock(b"||tracker.test^\n")
+    async with runtime() as nursery:
+        authority = await LocalAuthoritative(handler).start(nursery)
+        prepare(authority)
+        result = await resolver.resolve_query("benign.test", "A")
+    assert result.blocked
+    assert result.rcode == dns.rcode.NXDOMAIN
+    assert [entry.name.to_text() for entry in result.answers] == [
+        "benign.test.",
+        "middle.test.",
+    ]
+    queried = {
+        query.question[0].name.canonicalize().to_text() for query in authority.queries
+    }
+    assert "benign.test." in queried
+    assert "middle.test." in queried
+    assert "ads.tracker.test." not in queried
+
+
+@pytest.mark.trio
+async def test_cname_cached_chain_is_blocked_after_filter_update():
+    async def handler(query):
+        response = dns.message.make_response(query)
+        response.flags |= dns.flags.AA
+        if query.question[0].name == dns.name.from_text("cached-alias.test."):
+            response.answer.append(
+                dns.rrset.from_text(
+                    query.question[0].name,
+                    60,
+                    "IN",
+                    "CNAME",
+                    "ads.tracker.test.",
+                )
+            )
+        else:
+            response.answer.append(
+                dns.rrset.from_text(
+                    query.question[0].name,
+                    60,
+                    "IN",
+                    "A",
+                    "192.0.2.8",
+                )
+            )
+        return response
+
+    async with runtime() as nursery:
+        authority = await LocalAuthoritative(handler).start(nursery)
+        prepare(authority)
+        result = await resolver.resolve_query("cached-alias.test", "A")
+        assert not result.blocked
+        activate_adblock(b"||tracker.test^\n")
+        query_count = len(authority.queries)
+        cached = resolver.cached_query("cached-alias.test", "A")
+        assert cached.blocked
+        assert cached.rcode == dns.rcode.NXDOMAIN
+        assert len(cached.answers) == 1
+        assert cached.answers[0].rdtype == dns.rdatatype.CNAME
+        assert len(authority.queries) == query_count
+
+
+@pytest.mark.trio
+async def test_cname_single_response_drops_records_after_blocked_target():
+    async def handler(query):
+        response = dns.message.make_response(query)
+        response.flags |= dns.flags.AA
+        response.answer.extend(
+            (
+                dns.rrset.from_text(
+                    query.question[0].name,
+                    60,
+                    "IN",
+                    "CNAME",
+                    "ads.tracker.test.",
+                ),
+                dns.rrset.from_text(
+                    "ads.tracker.test.",
+                    60,
+                    "IN",
+                    "A",
+                    "192.0.2.8",
+                ),
+            )
+        )
+        return response
+
+    activate_adblock(b"||tracker.test^\n")
+    async with runtime() as nursery:
+        authority = await LocalAuthoritative(handler).start(nursery)
+        prepare(authority)
+        result = await resolver.resolve_query("single-response.test", "A")
+    assert result.blocked
+    assert [entry.rdtype for entry in result.answers] == [dns.rdatatype.CNAME]
+
+
+@pytest.mark.trio
+async def test_cname_forwarded_and_cached_steps_are_blocked(monkeypatch):
+    activate_adblock(b"||tracker.test^\n")
+    key = QueryKey.make("forwarded.test", "A")
+    alias = rrset(key.name, "CNAME", "ads.tracker.test.")
+    forward.CONFIG["upstreams"] = ["upstream"]
+    monkeypatch.setattr(
+        forward,
+        "query",
+        AsyncMock(
+            return_value=resolver.ResolutionResult(
+                key,
+                dns.rcode.NOERROR,
+                answers=(alias,),
+                next_name=dns.name.from_text("ads.tracker.test."),
+            )
+        ),
+    )
+    result = await resolver._resolve(key, resolution_context())
+    assert result.blocked
+    assert result.answers == (alias,)
+    forward.CONFIG.clear()
+    cached_key = QueryKey.make("cached-step.test", "A")
+    cached_alias = rrset(cached_key.name, "CNAME", "ads.tracker.test.")
+    STATE.answers[cached_alias.key] = cached_alias
+    result = await resolver._resolve(cached_key, resolution_context())
+    assert result.blocked
+    assert result.answers == (cached_alias,)
+    direct = await resolver._resolve(
+        QueryKey.make("ads.tracker.test", "A"),
+        resolution_context(),
+    )
+    assert direct.blocked
+    assert not direct.answers

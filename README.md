@@ -125,7 +125,9 @@ namerite --adblock https://example.com/hosts.txt
 AdGuard/Adblock-style rules, HaGeZi rules, hosts files, wildcard entries, and
 plain-domain lists are supported. Plain-domain and hosts entries match exact
 names; `||domain^` entries also match subdomains. Exceptions and `important`
-rules are applied across all loaded lists.
+rules are applied across all loaded lists. CNAME and DNAME targets are checked
+at every step of resolution, including cached chains and recursive-upstream
+responses. A blocked alias returns `NXDOMAIN` for the original query.
 
 Remote payloads are cached in the platform cache directory with their ETags.
 Cached and local lists are applied before listeners start. Without a cache,

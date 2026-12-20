@@ -9,12 +9,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+import dns.name
+import dns.rcode
+import dns.rdatatype
 import msgspec
 import trio
 
+from .model import ResolutionResult
+from .state import STATE
+
 if TYPE_CHECKING:
-    import dns.name
     import httpx
+
+    from .model import QueryKey, RRsetData
 
 from .adguard import FilterBuildCancelledError, FilterSet, merge_filters, parse
 from .blocklist_io import (
@@ -352,3 +359,35 @@ def blocked(name: dns.name.Name) -> bool:
     text = name.canonicalize().to_text(omit_final_dot=True)
     runtime = CONFIG.get("runtime", _EMPTY_RUNTIME)
     return runtime.filters.blocked(text)
+
+
+def blocked_result(
+    key: QueryKey,
+    answers: tuple[RRsetData, ...] = (),
+    *,
+    name: dns.name.Name | None = None,
+) -> ResolutionResult | None:
+    """Return NXDOMAIN when a query or any alias target is blocked."""
+    target = key.name if name is None else name
+    if blocked(target):
+        STATE.stats["blocked_queries"] += 1
+        return ResolutionResult(
+            key,
+            dns.rcode.NXDOMAIN,
+            answers=answers if name is not None else (),
+            blocked=True,
+        )
+    collected = []
+    for entry in answers:
+        collected.append(entry)
+        if entry.rdtype not in {dns.rdatatype.CNAME, dns.rdatatype.DNAME}:
+            continue
+        if any(blocked(record.target) for record in entry.records):
+            STATE.stats["blocked_queries"] += 1
+            return ResolutionResult(
+                key,
+                dns.rcode.NXDOMAIN,
+                answers=tuple(collected),
+                blocked=True,
+            )
+    return None
