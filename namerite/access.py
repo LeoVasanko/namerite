@@ -35,10 +35,22 @@ class AccessEvent(msgspec.Struct):
     ttl: int | None = None
 
 
+def _trusted_proxy(peer: PeerAddress) -> bool:
+    if peer is None:
+        return False
+    try:
+        return str(ipaddress.ip_address(peer[0].split("%", 1)[0])) in {
+            "127.0.0.1",
+            "::1",
+        }
+    except ValueError:
+        return False
+
+
 def source_ip(peer: PeerAddress, forwarded_for: str | None = None) -> str:
     """Return the normalized source or forwarding IP address."""
     candidates = []
-    if forwarded_for:
+    if forwarded_for and _trusted_proxy(peer):
         candidates.append(forwarded_for.split(",", 1)[0].strip())
     if peer is not None:
         candidates.append(peer[0])

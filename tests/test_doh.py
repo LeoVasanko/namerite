@@ -67,7 +67,7 @@ async def test_get_and_chunked_post_with_utf8_headers():
         "X-Forwarded-For: 203.0.113.9, 192.0.2.1\r\n"
         "X-Comment: café\r\n\r\n"
     ).encode()
-    request = await doh.Reader(stream, head, ("192.0.2.1", 1234)).request()
+    request = await doh.Reader(stream, head, ("127.0.0.1", 1234)).request()
     assert request.query == get_wire
     assert request.source == "203.0.113.9"
     wire = dns_wire("chunked.test.")
@@ -88,6 +88,28 @@ async def test_get_and_chunked_post_with_utf8_headers():
     request = await doh.Reader(chunk_stream, head, ("192.0.2.1", 1234)).request()
     assert request.query == wire
     assert b"100 Continue" in bytes(chunk_stream.sent)
+
+
+@pytest.mark.trio
+@pytest.mark.parametrize(
+    ("peer", "expected"),
+    [
+        (("127.0.0.1", 1234), "203.0.113.9"),
+        (("::1", 1234), "203.0.113.9"),
+        (("192.0.2.1", 1234), "192.0.2.1"),
+        (("127.0.0.2", 1234), "127.0.0.2"),
+    ],
+)
+async def test_forwarded_for_only_trusted_from_loopback(peer, expected):
+    stream = MemoryStream()
+    wire = dns_wire()
+    encoded = base64.urlsafe_b64encode(wire).rstrip(b"=").decode()
+    head = (
+        f"GET /path?dns={encoded} HTTP/1.1\r\n"
+        "X-Forwarded-For: 203.0.113.9, 192.0.2.1\r\n\r\n"
+    ).encode()
+    request = await doh.Reader(stream, head, peer).request()
+    assert request.source == expected
 
 
 @pytest.mark.parametrize(

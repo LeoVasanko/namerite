@@ -127,8 +127,12 @@ def test_access_sources_chains_and_statuses(caplog):
     assert access.source_ip(("127.0.0.1", 53)) == "127.0.0.1"
     assert access.source_ip(("2001:db8::1%eth0", 53, 0, 0)) == "2001:db8::1"
     assert (
-        access.source_ip(("192.0.2.2", 53), "203.0.113.8, 192.0.2.1") == "203.0.113.8"
+        access.source_ip(("127.0.0.1", 53), "203.0.113.8, 192.0.2.1") == "203.0.113.8"
     )
+    assert access.source_ip(("192.0.2.2", 53), "203.0.113.8") == "192.0.2.2"
+    assert access.source_ip(("127.0.0.2", 53), "203.0.113.8") == "127.0.0.2"
+    assert access.source_ip(("127.0.0.1", 53), "not-an-ip") == "127.0.0.1"
+    assert access.source_ip(("not-an-ip", 53), "203.0.113.8") == "unknown"
     assert access.source_ip(None, "also-not-an-ip") == "unknown"
     first = UpstreamStep(
         "192.0.2.1", "udp", dns.name.root, dns.name.from_text("ns.root.test.")
