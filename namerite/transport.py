@@ -68,6 +68,23 @@ log = logging.getLogger(__name__)
 _receive_exactly = read_exactly
 
 
+class CandidateOperation(msgspec.Struct):
+    """Outcome shared by nested candidate resolutions."""
+
+    answered: bool = False
+
+
+CANDIDATE_OPERATION = trio.lowlevel.RunVar("_candidate_operation", default=None)
+
+
+def current_candidate_operation() -> CandidateOperation | None:
+    """Return the active candidate operation, including outside Trio runs."""
+    try:
+        return CANDIDATE_OPERATION.get()
+    except RuntimeError:
+        return None
+
+
 class AuthorityTarget(msgspec.Struct):
     """Authority zone and nameserver names."""
 
@@ -90,6 +107,9 @@ def note_bad_response(address: str, reason: str, protocol: str = "udp") -> None:
 
 
 def _record_response(address: str, transport: str, rtt: float, rcode: int) -> None:
+    operation = current_candidate_operation()
+    if operation is not None:
+        operation.answered = True
     health = _health(address, transport)
     health.rtt = rtt if health.rtt is None else health.rtt * 0.7 + rtt * 0.3
     health.failures = 0

@@ -657,12 +657,15 @@ def _candidate_health(upstream: forward.Upstream) -> ResolverHealth:
 
 def _candidate_health_delay(upstream: forward.Upstream, delay: float) -> None:
     health = _candidate_health(upstream)
-    if health.delay == delay:
+    previous = health.delay
+    if previous == delay:
         return
     health.delay = delay
-    if delay == 0.0:
+    if delay == 0.0 and health.announced == "healthy":
+        health.announced = "dead"
         logger.info("🩺 Resolver %s dead (will keep trying)", upstream.host)
-    elif delay == HEALTHY_DELAY:
+    elif delay == HEALTHY_DELAY and health.announced == "dead":
+        health.announced = "healthy"
         logger.info("🩺 Resolver %s recovered", upstream.host)
 
 
@@ -710,6 +713,7 @@ async def _schedule_candidates(
     candidates: list[forward.Upstream],
     send: trio.abc.SendChannel,
 ) -> None:
+    delays = {upstream: _candidate_health(upstream).delay for upstream in candidates}
     with send:
         async with trio.open_nursery() as nursery:
             previous = None
@@ -727,7 +731,7 @@ async def _schedule_candidates(
                         await trio.sleep(
                             max(0.0, previous_deadline - trio.current_time()),
                         )
-                previous_delay = _candidate_health(upstream).delay
+                previous_delay = delays[upstream]
                 previous_deadline = trio.current_time() + previous_delay
                 previous = trio.Event()
                 previous_result = _CandidateResult(upstream)
@@ -782,26 +786,46 @@ def _candidates(context: ResolutionContext) -> list[forward.Upstream]:
     return forward.CONFIG.get("upstreams") or [forward.LOCAL_UPSTREAM]
 
 
+async def _resolve_upstream(
+    upstream: forward.Upstream,
+    key: QueryKey,
+    context: ResolutionContext,
+) -> ResolutionResult:
+    if upstream.protocol == "local":
+        allow_forward = context.allow_forward
+        context.allow_forward = False
+        try:
+            return await _iterate(key, context)
+        finally:
+            context.allow_forward = allow_forward
+    return await forward.query_one(upstream, key, context)
+
+
 async def _resolve_candidate(
     upstream: forward.Upstream,
     key: QueryKey,
     context: ResolutionContext,
 ) -> ResolutionResult:
+    operation = transport.current_candidate_operation()
+    if operation is not None:
+        result = await _resolve_upstream(upstream, key, context)
+        operation.answered = True
+        return result
+    operation = transport.CandidateOperation()
+    token = transport.CANDIDATE_OPERATION.set(operation)
     try:
-        if upstream.protocol == "local":
-            allow_forward = context.allow_forward
-            context.allow_forward = False
-            try:
-                result = await _iterate(key, context)
-            finally:
-                context.allow_forward = allow_forward
-        else:
-            result = await forward.query_one(upstream, key, context)
-    except EXPECTED_ERRORS as exc:
-        _candidate_failed(upstream, exc)
-        raise
-    _candidate_health_delay(upstream, HEALTHY_DELAY)
-    return result
+        try:
+            result = await _resolve_upstream(upstream, key, context)
+        except EXPECTED_ERRORS as exc:
+            if operation.answered:
+                _candidate_health_delay(upstream, HEALTHY_DELAY)
+            else:
+                _candidate_failed(upstream, exc)
+            raise
+        _candidate_health_delay(upstream, HEALTHY_DELAY)
+        return result
+    finally:
+        transport.CANDIDATE_OPERATION.reset(token)
 
 
 async def _resolve(
