@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import http.client
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import dns.flags
 import dns.message
@@ -230,6 +230,48 @@ async def test_forward_protocols(kind, monkeypatch):
             "https": "upstream_doh_queries",
         }[kind]
         assert STATE.stats[counter] > 0
+
+
+@pytest.mark.trio
+@pytest.mark.parametrize("protocol", ["dot", "doq", "https"])
+@pytest.mark.parametrize(
+    ("host", "expected_verify", "expected_sni"),
+    [
+        ("resolver.test", True, "resolver.test"),
+        ("192.0.2.1", False, None),
+    ],
+)
+async def test_forward_tls_verification_and_sni(
+    protocol,
+    host,
+    expected_verify,
+    expected_sni,
+    monkeypatch,
+):
+    port = 443 if protocol == "https" else 853
+    upstream = forward.Upstream(protocol, host, port)
+    retained = Mock()
+
+    async def exchange(wire, url=None):
+        return dns.message.make_response(dns.message.from_wire(wire)).to_wire()
+
+    retained.return_value.exchange = exchange
+    monkeypatch.setattr(transport, "retained_session", retained)
+    monkeypatch.setattr(forward, "_addresses", AsyncMock(return_value=["192.0.2.1"]))
+    await forward._endpoint(
+        make_upstream_query(QueryKey.make("example.test", "A")),
+        upstream,
+        "192.0.2.1",
+        resolution_context(),
+    )
+    args = retained.call_args.args
+    assert args[:3] == (
+        "192.0.2.1",
+        port,
+        "h3" if protocol == "https" else protocol,
+    )
+    assert args[3] == expected_sni
+    assert retained.call_args.kwargs == {"verify": expected_verify}
 
 
 @pytest.mark.trio

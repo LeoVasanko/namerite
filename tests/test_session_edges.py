@@ -1,3 +1,4 @@
+import ssl
 from types import SimpleNamespace
 
 import pytest
@@ -222,6 +223,142 @@ def test_quic_without_timer(monkeypatch):
             nursery.cancel_scope.cancel()
 
     trio.run(scenario)
+
+
+def exercise_tls(peer, monkeypatch):
+    async def scenario():
+        async with trio.open_nursery() as nursery:
+            pool = Pool(nursery)
+            configuration = {}
+            original_configuration = _sessions.QuicConfiguration
+
+            def capture_configuration(**kwargs):
+                configuration.update(kwargs)
+                return original_configuration(**kwargs)
+
+            monkeypatch.setattr(_sessions, "QuicConfiguration", capture_configuration)
+            conn = SimpleNamespace(
+                connect=lambda *args, **kwargs: None,
+                next_event=lambda: None,
+                is_closing=lambda: False,
+                datagrams_to_send=lambda **kwargs: [],
+                get_timer=lambda: None,
+                close=lambda **kwargs: None,
+            )
+
+            def make_connection(**kwargs):
+                conn.configuration = kwargs["configuration"]
+                return conn
+
+            monkeypatch.setattr(_sessions, "QuicConnection", make_connection)
+            monkeypatch.setattr(
+                _sessions,
+                "H3Connection",
+                lambda _conn: SimpleNamespace(),
+            )
+
+            class Socket:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    pass
+
+                async def connect(self, address):
+                    pass
+
+                def getpeername(self):
+                    return "127.0.0.1", 853
+
+                async def send(self, data):
+                    pass
+
+                async def recv(self, size):
+                    await trio.sleep_forever()
+
+            monkeypatch.setattr(trio.socket, "socket", lambda *args: Socket())
+
+            class TCP:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    pass
+
+            async def open_tcp(*args):
+                return TCP()
+
+            monkeypatch.setattr(trio, "open_tcp_stream", open_tcp)
+            tls = {}
+            stream = SimpleNamespace(do_handshake=_sessions.trio.lowlevel.checkpoint)
+
+            def ssl_stream(_tcp, context, server_hostname):
+                tls.update(context=context, server_hostname=server_hostname)
+                return stream
+
+            monkeypatch.setattr(trio, "SSLStream", ssl_stream)
+
+            async def blocked_read(_stream):
+                await trio.sleep_forever()
+
+            monkeypatch.setattr(_sessions, "read_frame", blocked_read)
+            if peer.protocol == "dot":
+                session = _sessions._DotSession(pool, peer)
+            else:
+                session = _QuicSession(pool, peer)
+
+            async def next_packet(_deadline=None):
+                raise OSError("done")
+
+            session._next = next_packet
+            with pytest.raises(OSError, match="done"):
+                await session._drive(nursery)
+            nursery.cancel_scope.cancel()
+            return configuration, tls
+
+    return trio.run(scenario)
+
+
+@pytest.mark.parametrize("protocol", ["dot", "doq"])
+def test_opportunistic_tls_skips_verification_and_sni(protocol, monkeypatch):
+    peer = Peer("192.0.2.1", 853, protocol)
+    configuration, tls = exercise_tls(peer, monkeypatch)
+    if protocol == "dot":
+        assert tls["context"].verify_mode == ssl.CERT_NONE
+        assert not tls["context"].check_hostname
+        assert tls["server_hostname"] is None
+    else:
+        assert configuration["verify_mode"] == ssl.CERT_NONE
+        assert configuration["server_name"] is None
+
+
+@pytest.mark.parametrize("protocol", ["dot", "doq", "h3"])
+def test_configured_hostname_verifies_certificate_and_sends_sni(
+    protocol,
+    monkeypatch,
+):
+    peer = Peer("resolver.test", 853, protocol, "resolver.test", verify=True)
+    configuration, tls = exercise_tls(peer, monkeypatch)
+    if protocol == "dot":
+        assert tls["context"].verify_mode == ssl.CERT_REQUIRED
+        assert tls["context"].check_hostname
+        assert tls["server_hostname"] == "resolver.test"
+    else:
+        assert configuration["verify_mode"] == ssl.CERT_REQUIRED
+        assert configuration["server_name"] == "resolver.test"
+
+
+@pytest.mark.parametrize("protocol", ["dot", "doq", "h3"])
+def test_configured_ip_skips_verification_and_sni(protocol, monkeypatch):
+    peer = Peer("192.0.2.1", 853, protocol)
+    configuration, tls = exercise_tls(peer, monkeypatch)
+    if protocol == "dot":
+        assert tls["context"].verify_mode == ssl.CERT_NONE
+        assert not tls["context"].check_hostname
+        assert tls["server_hostname"] is None
+    else:
+        assert configuration["verify_mode"] == ssl.CERT_NONE
+        assert configuration["server_name"] is None
 
 
 def test_quic_connection_and_stream_event_errors():

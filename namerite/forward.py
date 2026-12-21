@@ -245,7 +245,7 @@ async def _endpoint(
             address,
             upstream.port,
             protocol,
-            upstream.host,
+            upstream.host if upstream.verify else None,
             verify=upstream.verify,
         )
         if upstream.protocol in {"doq", "https"}:
