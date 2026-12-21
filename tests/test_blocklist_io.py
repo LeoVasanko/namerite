@@ -55,7 +55,7 @@ def test_local_read_and_limits(tmp_path, monkeypatch):
 
 
 def test_cache_roundtrip_and_validation(tmp_path, monkeypatch):
-    monkeypatch.setattr(io, "CACHE_DIR", tmp_path)
+    monkeypatch.setenv("CACHE_DIRECTORY", str(tmp_path))
     url = "https://example.test/list"
     assert io.read_cache(url) is None
     download = io.Download(zstd.compress(b"example.test\n"), "zstd", "etag")
@@ -63,6 +63,7 @@ def test_cache_roundtrip_and_validation(tmp_path, monkeypatch):
     entry = io.read_cache(url)
     assert entry == io.CacheEntry(download.payload, download.encoding, download.etag)
     payload_path, metadata_path = io._cache_paths(url)
+    assert payload_path.parent == tmp_path / "blocklists"
     payload_path.write_bytes(b"tampered")
     with pytest.raises(io.BlocklistError, match="checksum"):
         io.read_cache(url)
@@ -83,12 +84,23 @@ def test_cache_roundtrip_and_validation(tmp_path, monkeypatch):
 
 
 def test_cache_write_failures_are_ignored(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(io, "CACHE_DIR", tmp_path / "file")
-    io.CACHE_DIR.write_text("not a directory")
+    cache_root = tmp_path / "file"
+    cache_root.write_text("not a directory")
+    monkeypatch.setenv("CACHE_DIRECTORY", str(cache_root))
     download = io.Download(b"data", "identity", None)
     with caplog.at_level(logging.DEBUG, logger=io.logger.name):
         io.write_cache(download, "https://example.test/list")
     assert "could not cache blocklist" in caplog.text
+
+
+def test_cache_disabled_without_directory(tmp_path, monkeypatch):
+    monkeypatch.delenv("CACHE_DIRECTORY", raising=False)
+    url = "https://example.test/list"
+    download = io.Download(b"data", "identity", "etag")
+    assert io._cache_paths(url) is None
+    assert io.read_cache(url) is None
+    io.write_cache(download, url)
+    assert not list(tmp_path.iterdir())
 
 
 def test_atomic_write_replaces_file(tmp_path):

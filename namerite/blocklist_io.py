@@ -1,4 +1,4 @@
-"""Raw HTTPX downloads and persistent blocklist payload caching."""
+"""Raw HTTPX downloads and optional persistent blocklist payload caching."""
 
 from __future__ import annotations
 
@@ -7,14 +7,10 @@ import logging
 import os
 from compression import zstd
 from contextlib import suppress
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from pathlib import Path
 
 import httpx
 import msgspec
-import platformdirs
 
 from .bootstrap import HTTPTransport
 from .model import ResolutionError
@@ -22,7 +18,6 @@ from .model import ResolutionError
 DOWNLOAD_TIMEOUT = 30.0
 MAX_LIST_BYTES = 64 * 1024 * 1024
 USER_AGENT = "namerite/1"
-CACHE_DIR = platformdirs.user_cache_path("namerite") / "blocklists"
 HTTP_OK = 200
 HTTP_NOT_MODIFIED = 304
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
@@ -119,14 +114,20 @@ def read_local(path: Path) -> bytes:
     return decode_payload(_read_limited(path))
 
 
-def _cache_paths(url: str) -> tuple[Path, Path]:
+def _cache_paths(url: str) -> tuple[Path, Path] | None:
+    if not (directory := os.getenv("CACHE_DIRECTORY")):
+        return None
+    cache_dir = Path(directory) / "blocklists"
     key = hashlib.sha256(url.encode()).hexdigest()
-    return CACHE_DIR / f"{key}.payload", CACHE_DIR / f"{key}.json"
+    return cache_dir / f"{key}.payload", cache_dir / f"{key}.json"
 
 
 def read_cache(url: str) -> CacheEntry | None:
     """Read a validated cached payload, returning None when none exists."""
-    payload_path, metadata_path = _cache_paths(url)
+    paths = _cache_paths(url)
+    if paths is None:
+        return None
+    payload_path, metadata_path = paths
     if not payload_path.is_file() or not metadata_path.is_file():
         return None
     try:
@@ -156,15 +157,18 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def write_cache(download: Download, url: str) -> None:
-    """Persist a raw payload and ETag, ignoring cache write failures."""
-    payload_path, metadata_path = _cache_paths(url)
+    """Persist a raw payload and ETag when configured, ignoring write failures."""
+    paths = _cache_paths(url)
+    if paths is None:
+        return
+    payload_path, metadata_path = paths
     metadata = CacheMetadata(
         download.encoding,
         download.etag,
         hashlib.sha256(download.payload).hexdigest(),
     )
     try:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        payload_path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write(payload_path, download.payload)
         _atomic_write(metadata_path, msgspec.json.encode(metadata))
     except OSError as exc:
