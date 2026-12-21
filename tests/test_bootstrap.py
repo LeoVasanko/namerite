@@ -329,6 +329,7 @@ async def test_https_hostname_verification_and_ip_opt_out(tmp_path, monkeypatch)
             ),
         )
         forward.configure(f"https://localhost:{service.https_port}/dns-query")
+        await forward.prepare()
         with pytest.raises(EXPECTED_ERRORS):
             await forward.query(
                 QueryKey.make("example.test", "A"), resolution_context()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import logging
 import time
 from typing import NoReturn
 from urllib.parse import urlsplit
@@ -30,9 +31,12 @@ from .state import STATE
 from .wire import collect_rrsets, make_upstream_query, valid_response
 
 FORWARD_TIMEOUT = 4.0
+RESOLVER_REFRESH_INTERVAL = 300.0
 MAX_PORT = 65535
 HTTP_DEFAULT_PORT = 80
 HTTP_OK = 200
+
+logger = logging.getLogger(__name__)
 
 
 class Upstream(msgspec.Struct, frozen=True):
@@ -74,6 +78,7 @@ def _step(upstream: Upstream) -> UpstreamStep:
 DIRECT_UPSTREAM = Upstream("direct", "direct", 0)
 CONFIG: dict[str, object] = {
     "upstreams": [DIRECT_UPSTREAM],
+    "addresses": {},
     "health": {},
     "customized": False,
 }
@@ -157,11 +162,13 @@ def configure(value: str | list[str] | tuple[str, ...] | None) -> None:
     """Add recursive upstreams from their command-line representations."""
     if value is None:
         CONFIG["upstreams"] = [DIRECT_UPSTREAM]
+        CONFIG["addresses"] = {}
         CONFIG["health"] = {}
         CONFIG["customized"] = False
         return
     if not CONFIG.get("customized"):
         CONFIG["upstreams"] = []
+        CONFIG["addresses"] = {}
         CONFIG["customized"] = True
     values = [value] if isinstance(value, str) else value
     for item in values:
@@ -172,16 +179,62 @@ def configure(value: str | list[str] | tuple[str, ...] | None) -> None:
         upstreams = CONFIG.setdefault("upstreams", [])
         if upstream not in upstreams:
             upstreams.append(upstream)
+        if upstream.is_ip:
+            CONFIG.setdefault("addresses", {})[upstream] = [upstream.host]
 
 
-async def _addresses(
-    upstream: Upstream,
-    context: ResolutionContext,
-) -> list[str]:
-    return await bootstrap.addresses(
-        upstream.host,
-        skip=context.skip_upstreams | {upstream},
-    )
+async def prepare(*, refresh: bool = False) -> None:
+    """Resolve upstream hostnames before making them available to requests."""
+    pending = [
+        upstream
+        for upstream in CONFIG.get("upstreams", [])
+        if upstream.protocol != "direct"
+        and (refresh or not CONFIG.setdefault("addresses", {}).get(upstream))
+    ]
+
+    async def resolve(upstream: Upstream) -> None:
+        try:
+            addresses = await bootstrap.addresses(upstream.host, skip={upstream})
+        except EXPECTED_ERRORS as exc:
+            logger.warning(
+                "Resolver %s address resolution failed: %s",
+                upstream.host,
+                str(exc) or type(exc).__name__,
+            )
+            return
+        if addresses:
+            CONFIG.setdefault("addresses", {})[upstream] = addresses
+        else:
+            logger.warning("Resolver %s has no addresses", upstream.host)
+
+    async def resolve_pending() -> None:
+        async with trio.open_nursery() as nursery:
+            for upstream in pending:
+                nursery.start_soon(resolve, upstream)
+
+    if STATE.runtime.nursery is not None:
+        await resolve_pending()
+        return
+    previous = STATE.runtime.nursery
+    async with trio.open_nursery() as nursery:
+        STATE.runtime.nursery = nursery
+        try:
+            await resolve_pending()
+        finally:
+            await transport.close_encrypted_sessions()
+            STATE.runtime.nursery = previous
+            nursery.cancel_scope.cancel()
+
+
+async def run() -> None:
+    """Refresh upstream addresses without involving client requests."""
+    while True:
+        await trio.sleep(RESOLVER_REFRESH_INTERVAL)
+        await prepare(refresh=True)
+
+
+async def _addresses(upstream: Upstream) -> list[str]:
+    return list(CONFIG.setdefault("addresses", {}).get(upstream, ()))
 
 
 def _authority(upstream: Upstream) -> str:
@@ -374,7 +427,7 @@ async def _query_upstream(
     upstream: Upstream,
     context: ResolutionContext,
 ) -> ResolutionResult:
-    addresses = await _addresses(upstream, context)
+    addresses = await _addresses(upstream)
     if not addresses:
         msg = "recursive upstream has no addresses"
         raise UpstreamError(msg)
@@ -421,6 +474,7 @@ async def query(key: QueryKey, context: ResolutionContext) -> ResolutionResult:
         upstream
         for upstream in CONFIG.get("upstreams", [])
         if upstream.protocol != "direct"
+        and CONFIG.setdefault("addresses", {}).get(upstream)
     ]
     if not upstreams:
         msg = "no recursive upstream configured"

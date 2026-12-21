@@ -15,7 +15,7 @@ import pytest
 import trio
 
 from namerite import __main__ as cli
-from namerite import forward, resolver, server, transport
+from namerite import bootstrap, forward, resolver, server, transport
 from namerite.model import (
     NegativeKey,
     QueryKey,
@@ -299,7 +299,10 @@ async def test_bootstrap_skips_pending_upstreams(monkeypatch):
             (upstream, {getattr(item, "host", item) for item in context.skip_upstreams})
         )
         if upstream != forward.DIRECT_UPSTREAM:
-            await forward._addresses(upstream, context)
+            await bootstrap.addresses(
+                upstream.host,
+                skip=context.skip_upstreams | {upstream},
+            )
         return ResolutionResult(key, dns.rcode.NOERROR, raw=dns.message.Message())
 
     async def iterate(key, context):
@@ -315,12 +318,8 @@ async def test_bootstrap_skips_pending_upstreams(monkeypatch):
             answers=(rrset(key.name, key.rdtype, address),),
         )
 
-    async def endpoint(query, _upstream, _address, _context):
-        return dns.message.make_response(query)
-
     monkeypatch.setattr(resolver, "_resolve_candidate", candidate)
     monkeypatch.setattr(resolver, "_iterate", iterate)
-    monkeypatch.setattr(forward, "_endpoint", endpoint)
     async with runtime():
         for upstreams, expected in (
             ([first], [forward.DIRECT_UPSTREAM]),
@@ -331,13 +330,12 @@ async def test_bootstrap_skips_pending_upstreams(monkeypatch):
         ):
             forward.configure(None)
             forward.configure([f"https://{upstream.host}" for upstream in upstreams])
+            if second in upstreams:
+                forward.CONFIG["addresses"][second] = ["192.0.2.20"]
             selected.clear()
             with trio.fail_after(1):
-                await forward.query_one(
-                    first,
-                    QueryKey.make("example.test", "A"),
-                    resolution_context(),
-                )
+                resolved = await bootstrap.addresses(first.host, skip={first})
+            assert set(resolved) == {"192.0.2.10", "2001:db8::10"}
             assert Counter(upstream for upstream, _ in selected) == Counter(
                 expected * 2
             )
@@ -350,8 +348,72 @@ async def test_bootstrap_skips_pending_upstreams(monkeypatch):
 
 
 @pytest.mark.trio
+async def test_prepare_activates_upstream_without_request_resolution(monkeypatch):
+    forward.configure("https://upstream.test")
+    upstream = forward.CONFIG["upstreams"][0]
+    with pytest.raises(UpstreamError, match="ready"):
+        resolver._candidates(resolution_context())
+    addresses = AsyncMock(return_value=["192.0.2.53"])
+    monkeypatch.setattr(bootstrap, "addresses", addresses)
+    await forward.prepare()
+    assert await forward._addresses(upstream) == ["192.0.2.53"]
+    assert resolver._candidates(resolution_context()) == [upstream]
+
+    async def endpoint(query, _upstream, _address, _context):
+        return dns.message.make_response(query)
+
+    monkeypatch.setattr(forward, "_endpoint", endpoint)
+    result = await forward.query(
+        QueryKey.make("example.test", "A"), resolution_context()
+    )
+    assert result.rcode == dns.rcode.NOERROR
+    assert addresses.await_count == 1
+    await forward.prepare()
+    assert addresses.await_count == 1
+    async with runtime():
+        await forward.prepare(refresh=True)
+    assert addresses.await_count == 2
+
+
+@pytest.mark.trio
+async def test_prepare_leaves_unresolved_upstreams_inactive(monkeypatch, caplog):
+    forward.configure(["https://bad.test", "https://empty.test"])
+
+    async def resolve(host, *, skip):
+        if host == "bad.test":
+            raise UpstreamError("offline")
+        return []
+
+    monkeypatch.setattr(bootstrap, "addresses", resolve)
+    await forward.prepare()
+    assert forward.CONFIG["addresses"] == {}
+    with pytest.raises(UpstreamError, match="ready"):
+        resolver._candidates(resolution_context())
+    assert "Resolver bad.test address resolution failed: offline" in caplog.text
+    assert "Resolver empty.test has no addresses" in caplog.text
+
+
+@pytest.mark.trio
+async def test_upstream_address_refresh_loop(monkeypatch):
+    refreshed = trio.Event()
+
+    async def prepare(*, refresh=False):
+        assert refresh
+        refreshed.set()
+
+    monkeypatch.setattr(forward, "prepare", prepare)
+    forward.RESOLVER_REFRESH_INTERVAL = 0
+    async with trio.open_nursery() as nursery:
+        nursery.start_soon(forward.run)
+        with trio.fail_after(1):
+            await refreshed.wait()
+        nursery.cancel_scope.cancel()
+
+
+@pytest.mark.trio
 async def test_total_failure_preserves_upstream_trace(monkeypatch):
     forward.configure("https://zi.fi")
+    forward.CONFIG["addresses"][forward._parse("https://zi.fi")] = ["192.0.2.1"]
     monkeypatch.setattr(forward, "_addresses", AsyncMock(return_value=["192.0.2.1"]))
     monkeypatch.setattr(forward, "_endpoint", AsyncMock(side_effect=trio.TooSlowError))
     iterate = AsyncMock(side_effect=UpstreamError("fallback failed"))
@@ -382,6 +444,7 @@ async def test_local_only_failure(monkeypatch):
 @pytest.mark.trio
 async def test_local_candidate_order_and_dnssec_locality(monkeypatch):
     forward.configure(["direct", "https://zi.fi"])
+    forward.CONFIG["addresses"][forward._parse("https://zi.fi")] = ["192.0.2.1"]
     key = QueryKey.make("example.test", "A")
     context = resolution_context()
     seen = []
@@ -584,6 +647,7 @@ async def test_forward_tcp_truncation(monkeypatch):
 async def test_forward_races_addresses_without_cancelling_slow_attempts(monkeypatch):
     upstream = forward.Upstream("udp", "upstream.test", 53)
     forward.configure(upstream.host)
+    forward.CONFIG["addresses"][upstream] = ["slow", "fast"]
     key = QueryKey.make("example.test", "A")
     response = dns.message.make_response(make_upstream_query(key))
     response.answer.append(dns.rrset.from_text(key.name, 60, "IN", "A", "192.0.2.123"))

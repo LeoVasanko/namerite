@@ -546,7 +546,9 @@ async def test_cname_forwarded_and_cached_steps_are_blocked(monkeypatch):
     activate_adblock(b"||tracker.test^\n")
     key = QueryKey.make("forwarded.test", "A")
     alias = rrset(key.name, "CNAME", "ads.tracker.test.")
-    forward.CONFIG["upstreams"] = [forward.Upstream("https", "upstream.test", 443)]
+    upstream = forward.Upstream("https", "upstream.test", 443)
+    forward.CONFIG["upstreams"] = [upstream]
+    forward.CONFIG["addresses"] = {upstream: ["192.0.2.1"]}
     monkeypatch.setattr(
         forward,
         "query_one",

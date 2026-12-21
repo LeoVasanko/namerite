@@ -795,9 +795,16 @@ def _candidates(context: ResolutionContext) -> list[forward.Upstream]:
         upstream
         for upstream in forward.CONFIG.get("upstreams") or [forward.DIRECT_UPSTREAM]
         if upstream not in context.skip_upstreams
+        and (
+            upstream.protocol == "direct"
+            or forward.CONFIG.setdefault("addresses", {}).get(upstream)
+        )
     ]
-    if not candidates and context.skip_upstreams:
-        return [forward.DIRECT_UPSTREAM]
+    if not candidates:
+        if context.skip_upstreams:
+            return [forward.DIRECT_UPSTREAM]
+        msg = "no recursive upstream is ready"
+        raise UpstreamError(msg)
     return candidates
 
 

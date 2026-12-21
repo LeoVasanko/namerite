@@ -585,6 +585,7 @@ async def test_tcp_framing_and_dot_failure(monkeypatch):
 async def test_serve_empty_shutdown(monkeypatch):
     notify_ready = Mock()
     monkeypatch.setattr(server.maintenance, "run", AsyncMock())
+    monkeypatch.setattr(server.forward, "run", AsyncMock())
     monkeypatch.setattr(server.trio, "sleep_forever", AsyncMock())
     monkeypatch.setattr(server.systemd, "notify_ready", notify_ready)
     monkeypatch.setattr(server, "LISTEN_ADDRESSES", ())

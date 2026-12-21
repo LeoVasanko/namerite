@@ -184,6 +184,7 @@ async def test_scheduler_staggers_success_and_finishes_background_candidates(
     first = forward.Upstream("https", "first.test", 443)
     second = forward.Upstream("https", "second.test", 443)
     forward.configure([f"https://{first.host}", f"https://{second.host}"])
+    forward.CONFIG["addresses"].update({first: ["192.0.2.1"], second: ["192.0.2.2"]})
     resolver._candidate_health(first).delay = 0.1
     resolver._candidate_health(second).delay = 0.1
     starts = {}
@@ -219,6 +220,7 @@ async def test_scheduler_uses_delay_snapshot_when_health_changes(monkeypatch):
         [f"https://{first.host}", f"https://{second.host}", f"https://{third.host}"]
     )
     for upstream in (first, second, third):
+        forward.CONFIG["addresses"][upstream] = ["192.0.2.1"]
         resolver._candidate_health(upstream).delay = 0.1
     starts = {}
     third_finished = trio.Event()
@@ -247,6 +249,7 @@ async def test_failed_candidate_starts_next_immediately(monkeypatch):
     first = forward.Upstream("https", "first.test", 443)
     second = forward.Upstream("https", "second.test", 443)
     forward.configure([f"https://{first.host}", f"https://{second.host}"])
+    forward.CONFIG["addresses"].update({first: ["192.0.2.1"], second: ["192.0.2.2"]})
     started = trio.Event()
 
     async def query_one(upstream, key, context):

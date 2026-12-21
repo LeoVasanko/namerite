@@ -694,6 +694,8 @@ async def test_bind_errors_are_aggregated(monkeypatch):
         raise OSError("TCP busy")
 
     notify_ready = Mock()
+    prepare = AsyncMock()
+    monkeypatch.setattr(server.forward, "prepare", prepare)
     monkeypatch.setattr(server, "LISTEN_ADDRESSES", ("0.0.0.0",))
     monkeypatch.setattr(server, "_udp_socket", udp_failure)
     monkeypatch.setattr(server.trio, "open_tcp_listeners", tcp_failure)
@@ -701,6 +703,7 @@ async def test_bind_errors_are_aggregated(monkeypatch):
     monkeypatch.setattr(server.systemd, "notify_ready", notify_ready)
     with pytest.raises(server.ListenError) as error:
         await server.serve(https=True, high_ports=True)
+    prepare.assert_awaited_once_with()
     notify_ready.assert_not_called()
     message = str(error.value)
     for port in (1053, 1853, 1443):

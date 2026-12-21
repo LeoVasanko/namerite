@@ -19,7 +19,18 @@ import dns.rdatatype
 import msgspec
 import trio
 
-from . import access, adblock, doh, doq, maintenance, resolver, systemd, tls, transport
+from . import (
+    access,
+    adblock,
+    doh,
+    doq,
+    forward,
+    maintenance,
+    resolver,
+    systemd,
+    tls,
+    transport,
+)
 from .errors import EXPECTED_ERRORS
 from .model import (
     QueryKey,
@@ -592,6 +603,7 @@ async def serve(
     dns_port = 53 + offset
     encrypted_port = 853 + offset
     https_port = 443 + offset
+    await forward.prepare()
     bound = await _bind_listeners(
         dns_port,
         encrypted_port,
@@ -618,6 +630,7 @@ async def serve(
                 )
             nursery.start_soon(maintenance.run)
             nursery.start_soon(adblock.run)
+            nursery.start_soon(forward.run)
             for handler, listeners in bound.tcp:
                 nursery.start_soon(trio.serve_listeners, handler, listeners)
             for sock in bound.sockets:
