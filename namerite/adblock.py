@@ -266,7 +266,8 @@ def _build_runtime(
 
 
 def _rule_count(count: int) -> str:
-    return f"{count:,} rule" if count == 1 else f"{count:,} rules"
+    formatted = f"{count:,}".replace(",", " ")
+    return f"{formatted} rule" if count == 1 else f"{formatted} rules"
 
 
 def _update_names(names: list[str]) -> str:

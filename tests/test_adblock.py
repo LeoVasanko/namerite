@@ -347,6 +347,9 @@ async def test_adblock_update_log_is_human_readable_and_silent_when_unchanged(ca
     assert messages == ["🛡️ Updated adguard (4 rules)"]
     assert adblock._update_names(["one", "two"]) == "one and two"
     assert adblock._update_names(["one", "two", "three"]) == "one, two, and three"
+    assert adblock._rule_count(1) == "1 rule"
+    assert adblock._rule_count(1000) == "1 000 rules"
+    assert adblock._rule_count(1234567) == "1 234 567 rules"
 
 
 @pytest.mark.trio
