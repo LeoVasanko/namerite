@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import threading
-from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import dns.message
@@ -50,12 +49,11 @@ def test_adblock_parse_and_match():
     assert adblock.blocked(dns.name.root) is False
 
 
-def test_adblock_full_fixture():
-    path = Path("multi.txt")
-    if not path.exists():
-        pytest.skip("multi.txt fixture is not available")
+def test_adblock_file_fixture(tmp_path):
+    path = tmp_path / "multi.txt"
+    path.write_bytes(SAMPLE + b"||telemetry.001-studio.com^\n")
     result = adguard.parse(path.read_bytes(), include_combined=False)
-    assert len(result.filters.block.suffixes) == 178002
+    assert len(result.filters.block.suffixes) == 3
     activate(path.read_bytes())
     assert adblock.blocked(dns.name.from_text("sub.telemetry.001-studio.com"))
 
@@ -98,6 +96,20 @@ def test_adblock_configure_aliases_urls_and_paths(tmp_path):
         adblock.configure("https://")
     adblock.configure(None)
     assert not adblock.blocked(dns.name.from_text("example.org"))
+
+
+def test_adblock_unprefixed_aliases():
+    adblock.configure(["light", "normal", "pro++", "ultimate"])
+    sources = adblock.CONFIG["sources"]
+    assert [source.name for source in sources] == [
+        "hagezi-light",
+        "hagezi-normal",
+        "hagezi-pro++",
+        "hagezi-ultimate",
+    ]
+    assert [source.url for source in sources] == [
+        adblock.SOURCE_URLS[source.name] for source in sources
+    ]
 
 
 @pytest.mark.trio
@@ -217,7 +229,9 @@ async def test_adblock_refresh_combines_remote_sources(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=adblock.logger.name):
         await adblock.refresh()
     updates = [record.message for record in caplog.records if "🛡️" in record.message]
-    assert updates == ["🛡️ Updated https://one.test/list and https://two.test/list"]
+    assert updates == [
+        "🛡️ Updated https://one.test/list (1 rule) and https://two.test/list (1 rule)"
+    ]
     assert adblock.blocked(dns.name.from_text("sub.one.test"))
     assert adblock.blocked(dns.name.from_text("two.test"))
     assert not adblock.blocked(dns.name.from_text("sub.two.test"))
@@ -324,7 +338,7 @@ async def test_adblock_update_log_is_human_readable_and_silent_when_unchanged(ca
             [adblock.SourceUpdate(source, SAMPLE, "identity", "two")]
         )
     messages = [record.message for record in caplog.records if "🛡️" in record.message]
-    assert messages == ["🛡️ Updated adguard"]
+    assert messages == ["🛡️ Updated adguard (4 rules)"]
     assert adblock._update_names(["one", "two"]) == "one and two"
     assert adblock._update_names(["one", "two", "three"]) == "one, two, and three"
 
@@ -344,6 +358,6 @@ async def test_cached_startup_logs_loaded_only_for_cached_sources(
     with caplog.at_level(logging.INFO, logger=adblock.logger.name):
         await adblock.load_cached()
     messages = [record.message for record in caplog.records if "🛡️" in record.message]
-    assert messages == ["🛡️ Loaded adguard"]
+    assert messages == ["🛡️ Loaded adguard (4 rules)"]
     assert "Updated" not in caplog.text
     assert str(local) not in caplog.text

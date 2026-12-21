@@ -190,22 +190,26 @@ def test_adguard_domain_validation_and_empty_rules():
         assert not empty.blocked("example.org", method)
 
 
-def test_adguard_full_fixture():
-    from pathlib import Path
-
-    path = Path("adguard.txt")
-    if not path.exists():
-        pytest.skip("adguard.txt fixture is not available")
+def test_adguard_file_fixture(tmp_path):
+    path = tmp_path / "adguard.txt"
+    path.write_bytes(
+        b"||doubleclick.net^\n"
+        b"||mon12.ab123wxyz.com^\n"
+        b"@@||allowed.example^\n"
+        b"||ads.*.example^\n"
+        b"999.999.999.999\n",
+    )
     result = adguard.parse(path.read_bytes())
-    assert len(result.filters.block.suffixes) > 200_000
-    assert len(result.filters.allow.suffixes) > 150
-    assert len(result.filters.block.patterns) > 400
+    assert len(result.filters.block.suffixes) == 2
+    assert len(result.filters.allow.suffixes) == 1
+    assert len(result.filters.block.patterns) == 1
     for name in (
         "doubleclick.net",
         "sub.doubleclick.net",
         "notdoubleclick.net",
         "mon12.ab123wxyz.com",
         "example.com",
+        "x.exa",
     ):
         outcomes = {result.filters.blocked(name, method) for method in METHODS}
         assert len(outcomes) == 1
@@ -214,6 +218,7 @@ def test_adguard_full_fixture():
     assert not result.filters.blocked("notdoubleclick.net")
     assert result.filters.blocked("mon12.ab123wxyz.com")
     assert not result.filters.blocked("example.com")
+    assert not result.filters.blocked("x.exa")
 
 
 def test_adguard_hosts_plain_domains_and_bom():

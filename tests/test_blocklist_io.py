@@ -133,7 +133,7 @@ async def test_http_raw_zstd_redirect_and_headers():
     downloaded = await io.download(client, "https://example.test/start", "old")
     await client.aclose()
     assert downloaded == io.Download(compressed, "zstd", "tag")
-    assert requests[0].headers["User-Agent"] == "namerite/1"
+    assert requests[0].headers["User-Agent"] == "Namerite"
     assert requests[0].headers["Accept-Encoding"] == "zstd"
     assert requests[0].headers["If-None-Match"] == "old"
 

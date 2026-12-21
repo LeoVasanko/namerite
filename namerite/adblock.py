@@ -70,6 +70,7 @@ class SourceState(msgspec.Struct, frozen=True):
     digest: str
     etag: str | None = None
     signature: tuple[int, int] | None = None
+    rule_count: int = 0
 
 
 class Runtime(msgspec.Struct, frozen=True):
@@ -103,6 +104,8 @@ def _make_source(value: str) -> Source:
     alias = value.lower()
     if alias == "hagezi":
         alias = "hagezi-normal"
+    elif alias in {"light", "normal", "pro++", "ultimate"}:
+        alias = f"hagezi-{alias}"
     if alias in SOURCE_URLS:
         return Source(alias, url=SOURCE_URLS[alias])
     if value.startswith(("http://", "https://")):
@@ -149,13 +152,25 @@ def _parse_state(
 ) -> tuple[SourceState, bool]:
     digest = hashlib.sha256(data).hexdigest()
     if previous is not None and previous.digest == digest:
-        return SourceState(previous.filters, previous.digest, etag, signature), False
-    filters = parse(
+        return SourceState(
+            previous.filters,
+            previous.digest,
+            etag,
+            signature,
+            previous.rule_count,
+        ), False
+    result = parse(
         data,
         include_combined=False,
         cancel_event=cancel_event,
-    ).filters
-    return SourceState(filters, digest, etag, signature), True
+    )
+    return SourceState(
+        result.filters,
+        digest,
+        etag,
+        signature,
+        result.counts["rule"],
+    ), True
 
 
 def _cached_state(
@@ -250,6 +265,10 @@ def _build_runtime(
     return Runtime(filters, states), True, errors, updated
 
 
+def _rule_count(count: int) -> str:
+    return f"{count:,} rule" if count == 1 else f"{count:,} rules"
+
+
 def _update_names(names: list[str]) -> str:
     match names:
         case [name]:
@@ -294,7 +313,13 @@ async def _apply_updates(
         ]
         if names:
             action = "Loaded" if startup else "Updated"
-            logger.info("🛡️ %s %s", action, _update_names(names))
+            details = [
+                f"{update.source.name} "
+                f"({_rule_count(runtime.states[update.source.key].rule_count)})"
+                for update in updates
+                if update.source.name in names
+            ]
+            logger.info("🛡️ %s %s", action, _update_names(details))
     return changed
 
 

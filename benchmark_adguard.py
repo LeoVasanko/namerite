@@ -84,7 +84,7 @@ def _write(line: str = "") -> None:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--list", type=Path, default=Path("adguard.txt"))
+    parser.add_argument("--list", type=Path, required=True)
     parser.add_argument("--sample-size", type=int, default=100)
     parser.add_argument("--iterations", type=int, default=10)
     parser.add_argument("--rounds", type=int, default=7)

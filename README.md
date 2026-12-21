@@ -72,28 +72,31 @@ Set these options after `namerite serve` on the `ExecStart` line. After editing 
 
 ### Resolvers
 
-Use `-r` once per resolver. Namerite tries only the resolvers you list, in order.
+Use `-r` once per resolver. Namerite tries only the resolvers you list, in order. If none are specified, only `direct` is used.
 
 | Resolver | Values for -r |
 | --- | --- |
-| Direct lookups (default) | local |
+| Direct lookups | local |
 | Public DNS | google, cloudflare, quad9 |
 | Standard DNS | Hostname or IP address |
 | Encrypted DNS | https://hostname, dot://hostname, doq://hostname |
 
 ### Ad and tracker blocking
 
-Use `--adblock` once per list. Namerite supports all popular DNS blocklist formats.
+Use `--adblock` once per list. Namerite supports all popular DNS blocklist formats, advanced filters and CNAME masquerade. The HaGeZi normal list should be safe to use, while pro++ and ultimate block more, potentially breaking some things.
 
 | Source | Values for --adblock |
 | --- | --- |
-| HaGeZi | hagezi-light, hagezi-normal, hagezi-pro++, hagezi-ultimate |
-| Other lists| adguard, stevenblack (pi-hole) |
+| HaGeZi | light, normal, pro++, ultimate |
+| Other lists | adguard, stevenblack (pi-hole) |
 | Custom list | URL or local file path |
 
-## DNS over HTTPS with Caddy
+## Secure DNS over HTTPS
 
-Namerite also accepts plaintext HTTP/1.1 DoH requests on TCP port 53 on all interfaces. To offer DNS over HTTPS (DoH), run [Caddy](https://caddyserver.com/) on the same machine and add this to your Caddyfile, replacing `example.com` with your domain.
+- In device or browser settings, set the secure DNS URL to `https://example.com/dns-query`, or
+- On client Namerite use `-r https://example.com` (path defaults to /dns-query)
+
+On the `example.com` server itself, running Namerite, you should use [Caddy](https://caddyserver.com/) and add this to your Caddyfile.
 
 ```caddy
 example.com {
@@ -101,6 +104,4 @@ example.com {
 }
 ```
 
-Caddy handles HTTPS and certificate renewal. Set your device’s secure DNS URL to `https://example.com/dns-query`.
-
-On another Namerite installation, use `-r https://example.com` to send lookups to this server. The path defaults to `/dns-query`.
+Caddy handles HTTPS and certificate renewal, but you may adapt the config to Nginx and other servers you may already be running. Namerite serves HTTP on its unencrypted port 53, to which the reverse proxy connects to.

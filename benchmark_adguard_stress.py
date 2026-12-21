@@ -218,7 +218,7 @@ def _report_sequential(
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--list", type=Path, default=Path("adguard.txt"))
+    parser.add_argument("--list", type=Path, required=True)
     parser.add_argument("--top", type=int, default=12)
     parser.add_argument("--screen-iterations", type=int, default=20)
     parser.add_argument("--iterations", type=int, default=200)

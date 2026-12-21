@@ -17,7 +17,7 @@ from .model import ResolutionError
 
 DOWNLOAD_TIMEOUT = 30.0
 MAX_LIST_BYTES = 64 * 1024 * 1024
-USER_AGENT = "namerite/1"
+USER_AGENT = "Namerite"
 HTTP_OK = 200
 HTTP_NOT_MODIFIED = 304
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
