@@ -120,7 +120,7 @@ async def test_health_recovery_requires_dead_state(monkeypatch, caplog):
 
 @pytest.mark.trio
 async def test_health_single_update_for_nested_resolution(monkeypatch):
-    upstream = forward.LOCAL_UPSTREAM
+    upstream = forward.DIRECT_UPSTREAM
     resolver._candidate_health(upstream).delay = 0.0
     updates = []
     original_delay = resolver._candidate_health_delay
@@ -155,7 +155,7 @@ async def test_health_single_update_for_nested_resolution(monkeypatch):
 
 @pytest.mark.trio
 async def test_health_response_progress_prevents_timeout_penalty(monkeypatch):
-    upstream = forward.LOCAL_UPSTREAM
+    upstream = forward.DIRECT_UPSTREAM
     resolver._candidate_health(upstream).delay = 0.0
 
     async def iterate(key, context):

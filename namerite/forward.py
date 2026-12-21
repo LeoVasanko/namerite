@@ -71,9 +71,9 @@ def _step(upstream: Upstream) -> UpstreamStep:
     )
 
 
-LOCAL_UPSTREAM = Upstream("local", "local", 0)
+DIRECT_UPSTREAM = Upstream("direct", "direct", 0)
 CONFIG: dict[str, object] = {
-    "upstreams": [LOCAL_UPSTREAM],
+    "upstreams": [DIRECT_UPSTREAM],
     "health": {},
     "customized": False,
 }
@@ -119,7 +119,9 @@ def _plain_host(value: str) -> tuple[str, int]:
 def _parse(value: str) -> Upstream:
     alias = value.lower()
     if alias == "local":
-        return LOCAL_UPSTREAM
+        _error("unsupported upstream 'local'; use 'direct'")
+    if alias == "direct":
+        return DIRECT_UPSTREAM
     value = SPECIAL_UPSTREAMS.get(alias, value)
     if "://" not in value:
         if "/" in value:
@@ -154,7 +156,7 @@ def _parse(value: str) -> Upstream:
 def configure(value: str | list[str] | tuple[str, ...] | None) -> None:
     """Add recursive upstreams from their command-line representations."""
     if value is None:
-        CONFIG["upstreams"] = [LOCAL_UPSTREAM]
+        CONFIG["upstreams"] = [DIRECT_UPSTREAM]
         CONFIG["health"] = {}
         CONFIG["customized"] = False
         return
@@ -412,7 +414,7 @@ async def query(key: QueryKey, context: ResolutionContext) -> ResolutionResult:
     upstreams = [
         upstream
         for upstream in CONFIG.get("upstreams", [])
-        if upstream.protocol != "local"
+        if upstream.protocol != "direct"
     ]
     if not upstreams:
         msg = "no recursive upstream configured"

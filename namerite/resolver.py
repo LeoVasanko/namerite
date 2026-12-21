@@ -770,20 +770,28 @@ async def _race_candidates(
             raise error
         errors.append((upstream, error))
     forward_error = next(
-        (error for upstream, error in reversed(errors) if upstream.protocol != "local"),
+        (
+            error
+            for upstream, error in reversed(errors)
+            if upstream.protocol != "direct"
+        ),
         None,
     )
-    local_error = next(
-        (error for upstream, error in reversed(errors) if upstream.protocol == "local"),
+    direct_error = next(
+        (
+            error
+            for upstream, error in reversed(errors)
+            if upstream.protocol == "direct"
+        ),
         None,
     )
-    raise (forward_error or local_error) from None
+    raise (forward_error or direct_error) from None
 
 
 def _candidates(context: ResolutionContext) -> list[forward.Upstream]:
     if not context.allow_forward:
-        return [forward.LOCAL_UPSTREAM]
-    return forward.CONFIG.get("upstreams") or [forward.LOCAL_UPSTREAM]
+        return [forward.DIRECT_UPSTREAM]
+    return forward.CONFIG.get("upstreams") or [forward.DIRECT_UPSTREAM]
 
 
 async def _resolve_upstream(
@@ -791,7 +799,7 @@ async def _resolve_upstream(
     key: QueryKey,
     context: ResolutionContext,
 ) -> ResolutionResult:
-    if upstream.protocol == "local":
+    if upstream.protocol == "direct":
         allow_forward = context.allow_forward
         context.allow_forward = False
         try:

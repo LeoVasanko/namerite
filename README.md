@@ -44,7 +44,7 @@ Wants=nss-lookup.target
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CacheDirectory=namerite
 DynamicUser=yes
-ExecStart=/opt/uv/bin/namerite serve -r local -r quad9 --adblock hagezi-normal
+ExecStart=/opt/uv/bin/namerite serve -r direct -r quad9 --adblock hagezi-normal
 Type=notify
 Restart=always
 RestartSec=10s
@@ -76,7 +76,7 @@ Use `-r` once per resolver. Namerite tries only the resolvers you list, in order
 
 | Resolver | Values for -r |
 | --- | --- |
-| Direct lookups | local |
+| Direct lookups | direct |
 | Public DNS | google, cloudflare, quad9 |
 | Standard DNS | Hostname or IP address |
 | Encrypted DNS | https://hostname, dot://hostname, doq://hostname |

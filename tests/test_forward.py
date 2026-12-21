@@ -57,7 +57,7 @@ def test_upstream_parsing_and_cli_positions():
     assert forward._parse("https://1.1.1.1").path == "/dns-query"
     assert forward._parse("https://cloudflare-dns.com").path == "/dns-query"
     assert forward._parse("https://cloudflare-dns.com/").path == "/"
-    assert forward._parse("local") == forward.LOCAL_UPSTREAM
+    assert forward._parse("direct") == forward.DIRECT_UPSTREAM
     assert forward._parse("google") == forward.Upstream("https", "dns.google", 443)
     assert forward._parse("cloudflare") == forward.Upstream(
         "https", "cloudflare-dns.com", 443
@@ -74,29 +74,35 @@ def test_upstream_parsing_and_cli_positions():
         assert args.command in {"serve", "resolve"}
 
 
-def test_explicit_resolvers_replace_default_local_once():
+def test_explicit_resolvers_replace_default_direct_once():
     forward.configure(None)
     forward.configure("https://zi.fi")
     assert forward.CONFIG["upstreams"] == [forward.Upstream("https", "zi.fi", 443)]
-    forward.configure("local")
+    forward.configure("direct")
     assert forward.CONFIG["upstreams"] == [
         forward.Upstream("https", "zi.fi", 443),
-        forward.LOCAL_UPSTREAM,
+        forward.DIRECT_UPSTREAM,
     ]
     forward.configure("cloudflare")
     assert forward.CONFIG["upstreams"] == [
         forward.Upstream("https", "zi.fi", 443),
-        forward.LOCAL_UPSTREAM,
+        forward.DIRECT_UPSTREAM,
         forward.Upstream("https", "cloudflare-dns.com", 443),
     ]
     forward.configure(None)
-    assert forward.CONFIG["upstreams"] == [forward.LOCAL_UPSTREAM]
+    assert forward.CONFIG["upstreams"] == [forward.DIRECT_UPSTREAM]
     assert not forward.CONFIG["customized"]
 
 
 @pytest.mark.parametrize(
     "value",
-    ["ftp://localhost", "dot://", "dot://localhost:0", "https://user:pass@host"],
+    [
+        "ftp://localhost",
+        "dot://",
+        "dot://localhost:0",
+        "https://user:pass@host",
+        "local",
+    ],
 )
 def test_invalid_upstream(value):
     with pytest.raises(ValueError):
@@ -169,7 +175,7 @@ async def test_multiple_upstreams_health_backoff(monkeypatch):
     forward.configure(bad.host)
     assert len(forward.CONFIG["upstreams"]) == 2
     forward.configure(None)
-    assert forward.CONFIG["upstreams"] == [forward.LOCAL_UPSTREAM]
+    assert forward.CONFIG["upstreams"] == [forward.DIRECT_UPSTREAM]
     assert not forward.CONFIG["health"]
 
 
@@ -276,7 +282,7 @@ async def test_forward_tls_verification_and_sni(
 
 @pytest.mark.trio
 async def test_forward_falls_back_to_iterative():
-    forward.configure([f"dns://127.0.0.1:{free_port()}", "local"])
+    forward.configure([f"dns://127.0.0.1:{free_port()}", "direct"])
     forward.FORWARD_TIMEOUT = 0.05
     async with runtime() as nursery:
         authority = await LocalAuthoritative().start(nursery)
@@ -305,7 +311,7 @@ async def test_total_failure_preserves_upstream_trace(monkeypatch):
 
 @pytest.mark.trio
 async def test_local_only_failure(monkeypatch):
-    forward.configure("local")
+    forward.configure("direct")
     monkeypatch.setattr(
         resolver,
         "_iterate",
@@ -319,7 +325,7 @@ async def test_local_only_failure(monkeypatch):
 
 @pytest.mark.trio
 async def test_local_candidate_order_and_dnssec_locality(monkeypatch):
-    forward.configure(["local", "https://zi.fi"])
+    forward.configure(["direct", "https://zi.fi"])
     key = QueryKey.make("example.test", "A")
     context = resolution_context()
     seen = []
@@ -344,7 +350,7 @@ async def test_local_candidate_order_and_dnssec_locality(monkeypatch):
     assert result.trace == remote.trace
     assert query_one.await_args.args[0].host == "zi.fi"
     context.allow_forward = False
-    assert resolver._candidates(context) == [forward.LOCAL_UPSTREAM]
+    assert resolver._candidates(context) == [forward.DIRECT_UPSTREAM]
 
 
 @pytest.mark.trio
