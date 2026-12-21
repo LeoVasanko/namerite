@@ -791,7 +791,14 @@ async def _race_candidates(
 def _candidates(context: ResolutionContext) -> list[forward.Upstream]:
     if not context.allow_forward:
         return [forward.DIRECT_UPSTREAM]
-    return forward.CONFIG.get("upstreams") or [forward.DIRECT_UPSTREAM]
+    candidates = [
+        upstream
+        for upstream in forward.CONFIG.get("upstreams") or [forward.DIRECT_UPSTREAM]
+        if upstream not in context.skip_upstreams
+    ]
+    if not candidates and context.skip_upstreams:
+        return [forward.DIRECT_UPSTREAM]
+    return candidates
 
 
 async def _resolve_upstream(

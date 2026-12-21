@@ -316,6 +316,7 @@ class ResolutionContext(msgspec.Struct):
     validation_depth: int = 0
     trace: list[UpstreamStep] = []
     allow_forward: bool = True
+    skip_upstreams: frozenset[object] = frozenset()
 
     def remaining(self) -> float:
         """Return seconds remaining before the deadline."""

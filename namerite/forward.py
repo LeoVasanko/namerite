@@ -174,8 +174,14 @@ def configure(value: str | list[str] | tuple[str, ...] | None) -> None:
             upstreams.append(upstream)
 
 
-async def _addresses(upstream: Upstream) -> list[str]:
-    return await bootstrap.addresses(upstream.host)
+async def _addresses(
+    upstream: Upstream,
+    context: ResolutionContext,
+) -> list[str]:
+    return await bootstrap.addresses(
+        upstream.host,
+        skip=context.skip_upstreams | {upstream},
+    )
 
 
 def _authority(upstream: Upstream) -> str:
@@ -368,7 +374,7 @@ async def _query_upstream(
     upstream: Upstream,
     context: ResolutionContext,
 ) -> ResolutionResult:
-    addresses = await _addresses(upstream)
+    addresses = await _addresses(upstream, context)
     if not addresses:
         msg = "recursive upstream has no addresses"
         raise UpstreamError(msg)

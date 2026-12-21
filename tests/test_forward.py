@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import time
+from collections import Counter
 from unittest.mock import AsyncMock, Mock
 
 import dns.flags
@@ -284,6 +285,68 @@ async def test_forward_falls_back_to_iterative():
         assert result.answers[0].records[0].address == "192.0.2.123"
         assert result.trace[0].address == "127.0.0.1"
         assert result.trace[0].protocol == "udp"
+
+
+@pytest.mark.trio
+async def test_bootstrap_skips_pending_upstreams(monkeypatch):
+    first = forward.Upstream("https", "first.test", 443)
+    second = forward.Upstream("https", "second.test", 443)
+    selected = []
+
+    async def candidate(upstream, key, context):
+        assert upstream not in context.skip_upstreams, context.skip_upstreams
+        selected.append(
+            (upstream, {getattr(item, "host", item) for item in context.skip_upstreams})
+        )
+        if upstream != forward.DIRECT_UPSTREAM:
+            await forward._addresses(upstream, context)
+        return ResolutionResult(key, dns.rcode.NOERROR, raw=dns.message.Message())
+
+    async def iterate(key, context):
+        assert key.name in {
+            dns.name.from_text(first.host),
+            dns.name.from_text(second.host),
+        }
+        await resolver._resolve(QueryKey.make("ns.example.test", "A"), context)
+        address = "192.0.2.10" if key.rdtype == dns.rdatatype.A else "2001:db8::10"
+        return ResolutionResult(
+            key,
+            dns.rcode.NOERROR,
+            answers=(rrset(key.name, key.rdtype, address),),
+        )
+
+    async def endpoint(query, _upstream, _address, _context):
+        return dns.message.make_response(query)
+
+    monkeypatch.setattr(resolver, "_resolve_candidate", candidate)
+    monkeypatch.setattr(resolver, "_iterate", iterate)
+    monkeypatch.setattr(forward, "_endpoint", endpoint)
+    async with runtime():
+        for upstreams, expected in (
+            ([first], [forward.DIRECT_UPSTREAM]),
+            (
+                [first, second],
+                [second, forward.DIRECT_UPSTREAM, forward.DIRECT_UPSTREAM],
+            ),
+        ):
+            forward.configure(None)
+            forward.configure([f"https://{upstream.host}" for upstream in upstreams])
+            selected.clear()
+            with trio.fail_after(1):
+                await forward.query_one(
+                    first,
+                    QueryKey.make("example.test", "A"),
+                    resolution_context(),
+                )
+            assert Counter(upstream for upstream, _ in selected) == Counter(
+                expected * 2
+            )
+            for upstream, skipped in selected:
+                expected_skip = {first.host}
+                if upstream == forward.DIRECT_UPSTREAM and second in upstreams:
+                    expected_skip.add(second.host)
+                assert skipped == expected_skip
+            assert resolver._candidate_health(first).delay == resolver.HEALTHY_DELAY
 
 
 @pytest.mark.trio

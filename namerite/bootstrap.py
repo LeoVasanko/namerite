@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import ssl
+from typing import TYPE_CHECKING
 
 import dns.rdatatype
 import httpcore
@@ -21,6 +22,9 @@ from . import hosts
 from .errors import EXPECTED_ERRORS
 from .model import QueryKey, ResolutionContext, UpstreamError, canonical_name
 from .state import STATE
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 BOOTSTRAP_TIMEOUT = 4.0
 
@@ -44,7 +48,10 @@ async def _iterate_aliases(key: QueryKey, context: ResolutionContext) -> list:
     raise UpstreamError(msg)
 
 
-async def _iterative_addresses(host: str) -> list[str]:
+async def _iterative_addresses(
+    host: str,
+    skip: frozenset[object],
+) -> list[str]:
     addresses = []
     errors = []
 
@@ -52,6 +59,7 @@ async def _iterative_addresses(host: str) -> list[str]:
         context = ResolutionContext(
             trio.current_time() + BOOTSTRAP_TIMEOUT,
             "internal",
+            skip_upstreams=skip,
         )
         try:
             answers = await _iterate_aliases(QueryKey.make(host, rdtype), context)
@@ -73,16 +81,16 @@ async def _iterative_addresses(host: str) -> list[str]:
     return list(dict.fromkeys(addresses))
 
 
-async def _with_runtime(host: str) -> list[str]:
+async def _with_runtime(host: str, skip: frozenset[object]) -> list[str]:
     previous = STATE.runtime.nursery
     if previous is not None:
-        return await _iterative_addresses(host)
+        return await _iterative_addresses(host, skip)
     result = None
     failure = None
     async with trio.open_nursery() as nursery:
         STATE.runtime.nursery = nursery
         try:
-            result = await _iterative_addresses(host)
+            result = await _iterative_addresses(host, skip)
         except EXPECTED_ERRORS as exc:
             failure = exc
         finally:
@@ -96,8 +104,8 @@ async def _with_runtime(host: str) -> list[str]:
     return result
 
 
-async def addresses(host: str) -> list[str]:
-    """Resolve a hostname without using the OS resolver or configured forwarders."""
+async def addresses(host: str, *, skip: Iterable[object] = ()) -> list[str]:
+    """Resolve a hostname while excluding upstreams which depend on that lookup."""
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -109,7 +117,7 @@ async def addresses(host: str) -> list[str]:
         or canonical_name(host) in hosts.BUILTIN_HOSTS
     ):
         return hosts.addresses(host)
-    return await _with_runtime(host)
+    return await _with_runtime(host, frozenset(skip))
 
 
 class Backend(AsyncNetworkBackend):
