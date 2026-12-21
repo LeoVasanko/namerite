@@ -123,9 +123,9 @@ def test_response_sizes_and_local_answers():
     assert not wire.supported_query(opcode_query)
 
 
-def test_access_sources_chains_and_statuses(caplog):
+def test_access_source_addresses():
     assert access.source_ip(("127.0.0.1", 53)) == "127.0.0.1"
-    assert access.source_ip(("2001:db8::1%eth0", 53, 0, 0)) == "2001:db8::1"
+    assert access.source_ip(("2001:db8::1%eth0", 53, 0, 0)) == "2001:db8"
     assert (
         access.source_ip(("127.0.0.1", 53), "203.0.113.8, 192.0.2.1") == "203.0.113.8"
     )
@@ -134,6 +134,33 @@ def test_access_sources_chains_and_statuses(caplog):
     assert access.source_ip(("127.0.0.1", 53), "not-an-ip") == "127.0.0.1"
     assert access.source_ip(("not-an-ip", 53), "203.0.113.8") == "unknown"
     assert access.source_ip(None, "also-not-an-ip") == "unknown"
+
+
+def test_ipv6_network_formatting():
+    assert access._format_ipv6_network("not-an-ip") == "not-an-ip"
+    assert access._format_ipv6_network("2001:db8::1") == "2001:db8"
+    assert (
+        access._format_ipv6_network("2001:db8:1234:5678:9abc:def0:1234:5678")
+        == "2001:db8:1234:5678"
+    )
+    assert access._format_ipv6_network("::1") == "::1"
+    assert access._format_ipv6_network("::") == "::"
+    assert access._format_ipv6_network("::ffff:192.0.2.1") == "192.0.2.1"
+    assert access._format_ipv6_network("fe80::1") == "fe80::1"
+    assert access._format_client_ip("not-an-ip") == "not-an-ip"
+    assert access._format_client_ip("-") == "-"
+    assert (
+        access.source_ip(("[2001:db8:1234:5678:9abc:def0:1234:5678]", 53))
+        == "2001:db8:1234:5678"
+    )
+    assert access.source_ip(("fe80::1%eth0", 53, 0, 0)) == "fe80::1"
+    assert (
+        access.source_ip(("2001:db8:1234:5678:9abc:def0:1234:5678", 53))
+        == "2001:db8:1234:5678"
+    )
+
+
+def test_access_sources_chains_and_statuses(caplog):
     first = UpstreamStep(
         "192.0.2.1", "udp", dns.name.root, dns.name.from_text("ns.root.test.")
     )

@@ -35,6 +35,42 @@ class AccessEvent(msgspec.Struct):
     ttl: int | None = None
 
 
+def _format_ipv6_network(ip: str) -> str:
+    try:
+        ip = ip.strip("[]")
+        if "%" in ip:
+            ip = ip.split("%")[0]
+        addr = ipaddress.IPv6Address(ip)
+
+        if addr.is_loopback:
+            return "::1"
+        if addr.is_unspecified:
+            return "::"
+        if addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        if addr.is_link_local:
+            return str(addr)
+
+        network_int = int(addr) >> 64
+        groups: list[str] = []
+        for _ in range(4):
+            groups.insert(0, format(network_int & 0xFFFF, "x"))
+            network_int >>= 16
+        result = ":".join(groups) + "::"
+        return str(ipaddress.IPv6Address(result + "0")).removesuffix("::")
+    except ValueError:
+        return ip
+
+
+def _format_client_ip(ip: str) -> str:
+    if not ip or ip == "-":
+        return "-"
+    stripped = ip.strip("[]")
+    if ":" in stripped:
+        return _format_ipv6_network(ip)
+    return ip
+
+
 def _trusted_proxy(peer: PeerAddress) -> bool:
     if peer is None:
         return False
@@ -56,9 +92,10 @@ def source_ip(peer: PeerAddress, forwarded_for: str | None = None) -> str:
         candidates.append(peer[0])
     for candidate in candidates:
         try:
-            return str(ipaddress.ip_address(candidate.split("%", 1)[0]))
+            ipaddress.ip_address(candidate.strip("[]").split("%", 1)[0])
         except ValueError:
             continue
+        return _format_client_ip(candidate)
     return "unknown"
 
 
