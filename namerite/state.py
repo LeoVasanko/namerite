@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         NegativeKey,
         ProbeState,
         QueryKey,
+        RateBucket,
         RefreshTag,
         ResolverHealth,
         RRsetData,
@@ -59,6 +60,7 @@ class ResolverState(msgspec.Struct):
     trust_anchors: dict[dns.name.Name, tuple[dns.rdata.Rdata, ...]] = {}
     endpoints: dict[EndpointKey, EndpointHealth] = {}
     resolver_health: dict[object, ResolverHealth] = {}
+    rate_limits: dict[str, RateBucket] = {}
     probe_states: dict[EndpointKey, ProbeState] = {}
     refreshing: set[RefreshTag] = set()
     refresh_backoff: dict[RefreshTag, float] = {}

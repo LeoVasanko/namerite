@@ -286,7 +286,12 @@ def _response(
 async def _respond(sequence: int, request: Request, send: trio.abc.SendChannel) -> None:
     query = dns.message.from_wire(request.query)
     trace = []
-    response, result = await server.handle_request(query, tcp=True, trace=trace)
+    response, result = await server.handle_request(
+        query,
+        tcp=True,
+        trace=trace,
+        client_ip=request.source,
+    )
     await send.send(
         (
             sequence,

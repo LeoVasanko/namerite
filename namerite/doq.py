@@ -71,6 +71,7 @@ async def _send_datagrams(sock: trio.socket.SocketType, peer: Peer) -> None:
 
 async def _query_frame(
     frame: bytes,
+    client_ip: str | None = None,
 ) -> tuple[
     dns.message.Message | None,
     bytes,
@@ -89,6 +90,7 @@ async def _query_frame(
             query,
             tcp=True,
             trace=trace,
+            client_ip=client_ip,
         )
         response_wire = response.wire
     return query, response_wire, result, trace
@@ -109,7 +111,10 @@ async def _handle_stream_data(
             break
         frame = bytes(buffer[DNS_TCP_LENGTH_BYTES:frame_size])
         del buffer[:frame_size]
-        query, response_wire, result, trace = await _query_frame(frame)
+        query, response_wire, result, trace = await _query_frame(
+            frame,
+            access.source_ip(key.address),
+        )
         peer.connection.send_stream_data(
             event.stream_id,
             len(response_wire).to_bytes(DNS_TCP_LENGTH_BYTES, "big") + response_wire,
@@ -193,7 +198,12 @@ async def _resolve_http(
         )
         return
     trace = []
-    response, result = await server.handle_request(query, tcp=True, trace=trace)
+    response, result = await server.handle_request(
+        query,
+        tcp=True,
+        trace=trace,
+        client_ip=access.source_ip(key.address),
+    )
     await _send_http_response(
         key,
         peer,

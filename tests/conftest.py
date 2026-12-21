@@ -37,6 +37,7 @@ MUTABLE_MAPS = (
     STATE.doq_connections,
     STATE.endpoints,
     STATE.resolver_health,
+    STATE.rate_limits,
     STATE.inflight,
     STATE.nodata,
     STATE.nxdomain,

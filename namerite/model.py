@@ -40,6 +40,7 @@ class ResolutionOptions(msgspec.Struct, frozen=True):
     dnssec: bool | None = None
     validation_depth: int = 0
     allow_forward: bool = True
+    client_ip: str | None = None
 
 
 class RecordSource(msgspec.Struct, frozen=True):
@@ -357,6 +358,13 @@ class ProbeState(msgspec.Struct):
     status: Literal["success", "fail", "timeout"] | None = None
     last_response: float = 0.0
     session: Literal["pending", "established"] | None = None
+
+
+class RateBucket(msgspec.Struct):
+    """Token bucket for one normalized client address."""
+
+    tokens: float
+    updated: float
 
 
 class ResolverHealth(msgspec.Struct):

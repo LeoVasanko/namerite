@@ -12,6 +12,7 @@ import dns.rcode
 import dns.rdatatype
 import msgspec
 
+from .model import RateBucket
 from .state import STATE
 
 if TYPE_CHECKING:
@@ -71,16 +72,39 @@ def _format_client_ip(ip: str) -> str:
     return ip
 
 
+_LOCALHOSTS = {"127.0.0.1", "::1"}
+RATE_LIMIT_CAPACITY = 1000.0
+RATE_LIMIT_REFILL = 10.0
+
+
 def _trusted_proxy(peer: PeerAddress) -> bool:
     if peer is None:
         return False
     try:
-        return str(ipaddress.ip_address(peer[0].split("%", 1)[0])) in {
-            "127.0.0.1",
-            "::1",
-        }
+        return str(ipaddress.ip_address(peer[0].split("%", 1)[0])) in _LOCALHOSTS
     except ValueError:
         return False
+
+
+def allowed(client: str | None) -> bool:
+    """Return whether a client may consume one upstream resolution token."""
+    if client is None or client in _LOCALHOSTS:
+        return True
+    now = time.monotonic()
+    bucket = STATE.rate_limits.get(client)
+    if bucket is None:
+        bucket = RateBucket(RATE_LIMIT_CAPACITY, now)
+        STATE.rate_limits[client] = bucket
+    elapsed = max(0.0, now - bucket.updated)
+    bucket.tokens = min(
+        RATE_LIMIT_CAPACITY,
+        bucket.tokens + elapsed * RATE_LIMIT_REFILL,
+    )
+    bucket.updated = now
+    if bucket.tokens < 1.0:
+        return False
+    bucket.tokens -= 1.0
+    return True
 
 
 def source_ip(peer: PeerAddress, forwarded_for: str | None = None) -> str:

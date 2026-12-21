@@ -1020,6 +1020,8 @@ async def resolve_query(  # noqa: C901
         options.force_refresh,
         options.allow_forward,
     )
+    if not access.allowed(options.client_ip):
+        return ResolutionResult(key, dns.rcode.REFUSED, diagnostic="ratelimit")
     _record_resolution(cache_coverage)
     flight = STATE.inflight.get(flight_key)
     if flight is None:

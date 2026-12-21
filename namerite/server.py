@@ -23,6 +23,7 @@ from . import access, adblock, doh, doq, maintenance, resolver, systemd, tls, tr
 from .errors import EXPECTED_ERRORS
 from .model import (
     QueryKey,
+    ResolutionOptions,
     ResolutionResult,
     ResolutionTimeoutError,
     UnexpectedResolutionError,
@@ -87,11 +88,19 @@ def _request_key(
 async def _lookup_request(
     key: QueryKey,
     query: dns.message.Message,
+    client_ip: str | None,
 ) -> ResolutionResult | None:
     if key.rdtype == dns.rdatatype.ANY:
         return minimal_any_result(key)
     if query.flags & dns.flags.RD:
-        return await resolver.resolve_query(key.name, key.rdtype, key.rdclass)
+        if client_ip is None:
+            return await resolver.resolve_query(key.name, key.rdtype, key.rdclass)
+        return await resolver.resolve_query(
+            key.name,
+            key.rdtype,
+            key.rdclass,
+            options=ResolutionOptions(client_ip=client_ip),
+        )
     return resolver.cached_query(key.name, key.rdtype, key.rdclass)
 
 
@@ -138,13 +147,14 @@ async def handle_request(
     *,
     tcp: bool,
     trace: list[UpstreamStep] | None = None,
+    client_ip: str | None = None,
 ) -> tuple[dns.message.Message, ResolutionResult | None]:
     """Resolve or reject one client request."""
     key, error = _request_key(query)
     if error is not None:
         return error, None
     try:
-        result = await _lookup_request(key, query)
+        result = await _lookup_request(key, query, client_ip)
         if result is None:
             return error_response(query, dns.rcode.REFUSED), None
         if trace is not None:
@@ -174,9 +184,10 @@ async def handle_message(
     query: dns.message.Message,
     *,
     tcp: bool,
+    client_ip: str | None = None,
 ) -> dns.message.Message:
     """Resolve a query and return only its response message."""
-    response, _ = await handle_request(query, tcp=tcp)
+    response, _ = await handle_request(query, tcp=tcp, client_ip=client_ip)
     return response
 
 
@@ -267,7 +278,12 @@ async def _udp_reply(
     except dns.exception.FormError, ValueError:
         response_wire = formerr_wire(data)
     else:
-        response, result = await handle_request(query, tcp=False, trace=trace)
+        response, result = await handle_request(
+            query,
+            tcp=False,
+            trace=trace,
+            client_ip=access.source_ip(address),
+        )
         response_wire = response.wire
     await _send_udp_response(
         sock,
@@ -346,7 +362,12 @@ async def _tcp_client(stream: trio.SocketStream, protocol: str = "53t") -> None:
             except dns.exception.FormError, ValueError:
                 response_wire = formerr_wire(data)
             else:
-                response, result = await handle_request(query, tcp=True, trace=trace)
+                response, result = await handle_request(
+                    query,
+                    tcp=True,
+                    trace=trace,
+                    client_ip=access.source_ip(_peer_address(stream)),
+                )
                 response_wire = response.wire
             await stream.send_all(len(response_wire).to_bytes(2, "big") + response_wire)
             STATE.stats["tcp_responses"] += 1
