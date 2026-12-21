@@ -455,7 +455,7 @@ def test_cache_statistics_log(monkeypatch, caplog):
 
 
 def test_cli_suppresses_quic_info_logs():
-    args = cli._parser().parse_args(["serve"])
+    args = cli._parser().parse_args([])
     cli._apply_common(args)
     quic_logger = logging.getLogger("quic")
     assert quic_logger.level == logging.WARNING
@@ -577,43 +577,44 @@ async def test_tcp_client_starts_timer_after_receive(monkeypatch):
     assert events[0][1].started == 100.25
 
 
-def test_cli_resolution_serve_and_errors(monkeypatch, capsys):
-    key = QueryKey.make("example.test", "A")
-    query = dns.message.make_query(key.name, key.rdtype)
-    answer = rrset(key.name, "A", "192.0.2.1")
-    result = ResolutionResult(
-        key, dns.rcode.NOERROR, answers=(answer,), raw=dns.message.make_response(query)
-    )
-    monkeypatch.setattr(cli.resolver, "resolve_query", AsyncMock(return_value=result))
-    monkeypatch.setattr(cli.transport, "close_encrypted_sessions", AsyncMock())
-    assert cli.main(["resolve", "example.test", "A"]) == 0
-    assert "192.0.2.1" in capsys.readouterr().out
+def test_cli_serve_and_errors(monkeypatch, capsys):
     monkeypatch.setattr(cli.server, "serve", AsyncMock())
-    assert cli.main(["serve"]) == 0
+    assert cli.main([]) == 0
     assert cli.server.serve.await_args.kwargs == {
         "tls_dir": None,
         "https": False,
         "high_ports": False,
     }
     monkeypatch.setattr(
-        cli.resolver,
-        "resolve_query",
+        cli.server,
+        "serve",
         AsyncMock(side_effect=ResolutionError("expected failure")),
     )
-    assert cli.main(["resolve", "example.test", "A"]) == 2
+    assert cli.main([]) == 2
     assert "expected failure" in capsys.readouterr().err
     monkeypatch.setattr(
-        cli.resolver,
-        "resolve_query",
+        cli.server,
+        "serve",
         AsyncMock(
             side_effect=ExceptionGroup("expected", [ResolutionError("group failure")])
         ),
     )
-    assert cli.main(["resolve", "example.test", "A"]) == 2
-    monkeypatch.setattr(
-        cli.resolver, "resolve_query", AsyncMock(side_effect=KeyboardInterrupt)
+    assert cli.main([]) == 2
+    monkeypatch.setattr(cli.server, "serve", AsyncMock(side_effect=KeyboardInterrupt))
+    assert cli.main([]) == 130
+
+
+def test_find_resolution_error_recursive_and_interrupt(monkeypatch):
+    nested = ExceptionGroup(
+        "outer", [ExceptionGroup("inner", [ResolutionError("nested")])]
     )
-    assert cli.main(["resolve", "example.test", "A"]) == 130
+    assert isinstance(cli._find_resolution_error(nested), ResolutionError)
+
+    def interrupt():
+        raise BaseExceptionGroup("interrupted", [KeyboardInterrupt()])
+
+    monkeypatch.setattr(cli.trio, "run", lambda *_: interrupt())
+    assert cli.main([]) == 130
 
 
 def test_version_and_early_tracerite(monkeypatch, capsys):
@@ -659,9 +660,17 @@ async def test_certificate_reload(tmp_path, monkeypatch, caplog):
         nursery.cancel_scope.cancel()
 
 
+@pytest.mark.parametrize("command", ["serve", "resolve"])
+def test_removed_subcommands_are_rejected(command, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([command])
+    assert exit_info.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
 def test_https_requires_cert(capsys):
     with pytest.raises(SystemExit) as exit_info:
-        cli.main(["serve", "--https"])
+        cli.main(["--https"])
     assert exit_info.value.code == 2
     assert "--https requires --cert" in capsys.readouterr().err
 
@@ -708,7 +717,7 @@ def test_cli_bind_error_is_clean(monkeypatch, capsys):
         "serve",
         AsyncMock(side_effect=server.ListenError("could not bind listeners: busy")),
     )
-    assert cli.main(["serve"]) == 2
+    assert cli.main([]) == 2
     error = capsys.readouterr().err
     assert f"Namerite DNS {__version__}" in error
     assert error.endswith("could not bind listeners: busy\n")
@@ -745,7 +754,7 @@ def test_startup_box_and_banner(monkeypatch, capsys):
         "╭─────────────╮\n│ Namerite v1 │\n│ DNS         │\n╰─────────────╯\n"
     )
     monkeypatch.setattr(cli.server, "serve", AsyncMock())
-    assert cli.main(["serve"]) == 0
+    assert cli.main([]) == 0
     output = capsys.readouterr()
     assert f"Namerite DNS {__version__}" in output.err
     assert "UDP/TCP 53 · DoT/DoQ 853" in output.err
@@ -780,7 +789,6 @@ def test_startup_banner_config_summary(monkeypatch, capsys):
     assert (
         cli.main(
             [
-                "serve",
                 "--high-ports",
                 "--https",
                 "--cert",
@@ -804,7 +812,7 @@ def test_startup_banner_config_summary(monkeypatch, capsys):
 
 
 def test_application_logging_is_unprefixed_and_third_party_is_warning(capsys):
-    args = cli._parser().parse_args(["serve"])
+    args = cli._parser().parse_args([])
     cli._apply_common(args)
     assert logging.getLogger().level == logging.WARNING
     application = logging.getLogger("namerite")

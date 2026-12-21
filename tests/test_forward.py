@@ -63,15 +63,8 @@ def test_upstream_parsing_and_cli_positions():
         "https", "cloudflare-dns.com", 443
     )
     assert forward._parse("quad9") == forward.Upstream("https", "dns.quad9.net", 443)
-    for argv in (
-        ["-r", "1.1.1.1"],
-        ["serve", "-r", "1.1.1.1"],
-        ["-r", "1.1.1.1", "resolve", "example.com"],
-        ["resolve", "-r", "1.1.1.1", "example.com"],
-    ):
-        args = cli._parser().parse_args(argv)
-        assert args.resolver == ["1.1.1.1"]
-        assert args.command in {"serve", "resolve"}
+    args = cli._parser().parse_args(["-r", "1.1.1.1"])
+    assert args.resolver == ["1.1.1.1"]
 
 
 def test_explicit_resolvers_replace_default_direct_once():

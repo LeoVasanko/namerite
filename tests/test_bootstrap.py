@@ -109,16 +109,12 @@ def test_builtin_public_dns_and_loaded_override(tmp_path):
 def test_cli_hosts_positions_and_errors(tmp_path, capsys):
     path = tmp_path / "local.hosts"
     path.write_text("192.0.2.4 fixed.test\n", encoding="utf-8")
-    for argv in (
-        ["--hosts", str(path), "resolve", "fixed.test"],
-        ["serve", "--hosts", str(path)],
-        ["resolve", "--hosts", str(path), "fixed.test"],
-    ):
+    for argv in (["--hosts", str(path)],):
         args = cli._parser().parse_args(argv)
         cli._configure(args, cli._parser())
         assert hosts.addresses("fixed.test") == ["192.0.2.4"]
     with pytest.raises(SystemExit) as error:
-        cli.main(["--hosts", str(tmp_path / "missing"), "resolve", "fixed.test"])
+        cli.main(["--hosts", str(tmp_path / "missing")])
     assert error.value.code == 2
     assert "No such file" in capsys.readouterr().err
 

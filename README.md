@@ -2,21 +2,21 @@
 
 You may already use Google Public DNS, Cloudflare or Quad9. With Namerite, you can host a similar service yourself and optionally block ads and trackers across all apps that use system DNS.
 
-By default, Namerite looks up domains directly, so you don’t have to send every query to one provider. It refreshes cached answers in the background and can return them on your computer in **under 1 ms**.
+By default, Namerite looks up domains directly, so you don’t have to send every query to one provider. It refreshes cached answers in the background right before they expire, and thanks to that can answer over 80% of typical requests in **under 1 ms**.
 
 ## Try it
 
-On Linux, macOS or Windows, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and try a lookup without changing your DNS settings.
+On Linux, macOS or Windows, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and start Namerite:
 
 ```sh
-uvx namerite resolve example.com
+uvx namerite
 ```
 
-To run the DNS server in your terminal, use `uvx namerite`. If the standard ports are busy or require elevated privileges, try `uvx namerite serve --high-ports` (DNS on port 1053). Press Ctrl+C to stop the server.
+To run the DNS server in your terminal, use `uvx namerite`. If the standard ports are busy or require elevated privileges, try `uvx namerite --high-ports` (DNS on port 1053). Press Ctrl+C to stop the server.
 
-## Run at startup on Linux
+## Run as systemd service (Linux)
 
-Create the installation directory if needed.
+Create a directory for uv-managed packages:
 
 ```sh
 sudo install -d -m 0755 -o "$USER" /opt/uv
@@ -44,7 +44,7 @@ Wants=nss-lookup.target
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CacheDirectory=namerite
 DynamicUser=yes
-ExecStart=/opt/uv/bin/namerite serve -r direct -r quad9 --adblock hagezi-normal
+ExecStart=/opt/uv/bin/namerite -r direct -r quad9 --adblock hagezi-normal
 Type=notify
 Restart=always
 RestartSec=10s
@@ -68,7 +68,7 @@ In your network settings, use **127.0.0.1** as the DNS server on the computer ru
 
 ## Options
 
-Set these options after `namerite serve` on the `ExecStart` line. After editing the unit or upgrading Namerite, run `sudo systemctl restart namerite`.
+Set these options after `namerite` on the `ExecStart` line. After editing the unit or upgrading Namerite, run `sudo systemctl restart namerite`.
 
 ### Resolvers
 
@@ -91,9 +91,19 @@ Use `--adblock` once per list. Namerite supports all popular DNS blocklist forma
 | Other lists | adguard, stevenblack (pi-hole) |
 | Custom list | URL or local file path |
 
-## Secure DNS over HTTPS
+## Secure DNS for your clients
 
-- In device or browser settings, set the secure DNS URL to `https://example.com/dns-query`, or
+### DNS over TLS or QUIC (DoT, DoQ)
+
+Support in clients is limited, but if available and port 853 is open, this can be the simpler option especially on local networks and between DNS servers. Android and iOS are complicated, require `--cert`.
+
+- On client Namerite use `-r doq://server-ip` (connection by IP requires no cert)
+
+### DNS over HTTPS (DoH, DoH3)
+
+Preferable option when certificate verification is wanted, or when running an existing web server, potentially behind firewalls that only let 443 through. Android, iOS and browsers support this mode.
+
+- In device or browser settings, set the Private DNS URL to `https://example.com/dns-query`, or
 - On client Namerite use `-r https://example.com` (path defaults to /dns-query)
 
 On the `example.com` server itself, running Namerite, you should use [Caddy](https://caddyserver.com/) and add this to your Caddyfile.
@@ -104,4 +114,4 @@ example.com {
 }
 ```
 
-Caddy handles HTTPS and certificate renewal, but you may adapt the config to Nginx and other servers you may already be running. Namerite serves HTTP on its unencrypted port 53, to which the reverse proxy connects to.
+Caddy handles HTTPS and certificate renewal, but you may adapt the config to Nginx and other servers you may already be running, and keep your webserver on that same domain. Namerite serves HTTP on its unencrypted port 53, to which the reverse proxy connects to.

@@ -154,7 +154,7 @@ def test_cli_defaults_nested_errors_and_main_guard(monkeypatch, capsys):
 
     monkeypatch.setattr(cli.trio, "run", lambda *_: fail_group())
     with pytest.raises(ExceptionGroup):
-        cli.main(["resolve", "example.test", "A"])
+        cli.main([])
 
     class BaseFailure(BaseException):
         pass
@@ -164,19 +164,19 @@ def test_cli_defaults_nested_errors_and_main_guard(monkeypatch, capsys):
 
     monkeypatch.setattr(cli.trio, "run", lambda *_: fail_base_group())
     with pytest.raises(BaseExceptionGroup):
-        cli.main(["resolve", "example.test", "A"])
+        cli.main([])
 
     def fail_resolution():
         raise ResolutionError("direct")
 
     monkeypatch.setattr(cli.trio, "run", lambda *_: fail_resolution())
-    assert cli.main(["resolve", "example.test", "A"]) == 2
+    assert cli.main([]) == 2
 
     def interrupt():
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli.trio, "run", lambda *_: interrupt())
-    assert cli.main(["resolve", "example.test", "A"]) == 130
+    assert cli.main([]) == 130
     monkeypatch.setattr(sys, "argv", ["namerite", "--version"])
     with pytest.raises(SystemExit):
         runpy.run_module("namerite.__main__", run_name="__main__")
@@ -186,7 +186,7 @@ def test_cli_defaults_nested_errors_and_main_guard(monkeypatch, capsys):
 @pytest.mark.trio
 async def test_cli_serve_wrapper(monkeypatch):
     monkeypatch.setattr(cli.server, "serve", AsyncMock())
-    assert await cli._serve(cli._parser().parse_args(["serve"])) == 0
+    assert await cli._serve(cli._parser().parse_args([])) == 0
 
 
 def test_proof_bitmap_and_fallbacks():

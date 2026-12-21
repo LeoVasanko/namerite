@@ -205,6 +205,12 @@ async def test_adblock_apply_timeout_and_cancel(monkeypatch):
 
 
 @pytest.mark.trio
+async def test_adblock_refresh_without_sources():
+    adblock.configure(None)
+    await adblock.refresh()
+
+
+@pytest.mark.trio
 async def test_adblock_refresh_combines_remote_sources(monkeypatch, caplog):
     adblock.configure(["https://one.test/list", "https://two.test/list"])
 
@@ -287,7 +293,7 @@ async def test_adblock_resolution_and_logging(caplog):
 
 def test_adblock_cli_sources():
     args = cli._parser().parse_args(
-        ["--adblock", "adguard", "--adblock", "hagezi-light", "resolve", "example.test"]
+        ["--adblock", "adguard", "--adblock", "hagezi-light"]
     )
     assert args.adblock == ["adguard", "hagezi-light"]
 
