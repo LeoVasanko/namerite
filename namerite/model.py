@@ -297,6 +297,7 @@ class ResolutionResult(msgspec.Struct):
     blocked: bool = False
     diagnostic: str | None = None
     hosts: bool = False
+    cached: bool = False
 
     def secure_now(self) -> bool:
         """Return whether DNSSEC validation is currently secure."""

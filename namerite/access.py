@@ -221,10 +221,7 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
         else "blocked"
         if result is not None and result.blocked
         else "cached"
-        if result is not None
-        and result.raw is None
-        and not result.trace
-        and not result.unexpected_error
+        if result is not None and result.cached
         else _chain(result, event.trace)
     )
     if (

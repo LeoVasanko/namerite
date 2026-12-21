@@ -341,12 +341,13 @@ def _negative_cached_result(
 def cached_result(key: QueryKey, policy: CachePolicy) -> ResolutionResult | None:
     """Return a cached response for one query."""
     result = _dname_result(key, policy)
+    if result is None:
+        result = _direct_result(key, policy)
+    if result is None:
+        result = _negative_cached_result(key, policy)
     if result is not None:
-        return result
-    result = _direct_result(key, policy)
-    if result is not None:
-        return result
-    return _negative_cached_result(key, policy)
+        result.cached = True
+    return result
 
 
 def cached_chain(key: QueryKey, policy: CachePolicy) -> ResolutionResult | None:
@@ -374,6 +375,7 @@ def cached_chain(key: QueryKey, policy: CachePolicy) -> ResolutionResult | None:
                 tuple(answers),
                 result.authority,
                 stale=stale,
+                cached=True,
             )
         current = QueryKey(result.next_name, key.rdtype, key.rdclass)
     return None

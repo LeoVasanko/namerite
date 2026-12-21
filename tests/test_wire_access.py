@@ -191,14 +191,18 @@ def test_access_sources_chains_and_statuses(caplog):
             "53u",
             "127.0.0.1",
             access.AccessEvent(
-                query, time.monotonic(), ResolutionResult(key, dns.rcode.NOERROR)
+                query,
+                time.monotonic(),
+                ResolutionResult(key, dns.rcode.NOERROR, cached=True),
             ),
         )
         access.log(
             "53u",
             "127.0.0.1",
             access.AccessEvent(
-                query, time.monotonic(), ResolutionResult(key, dns.rcode.NXDOMAIN)
+                query,
+                time.monotonic(),
+                ResolutionResult(key, dns.rcode.NXDOMAIN, cached=True),
             ),
         )
         access.log(
@@ -225,6 +229,19 @@ def test_access_sources_chains_and_statuses(caplog):
     assert "⟫ SERVFAIL ❌" in caplog.text
     assert "⟫ SERVFAIL 💣" in caplog.text
     assert "? ? ⟫ 400 ❌" in caplog.text
+
+
+def test_failed_resolution_is_not_labelled_cached(caplog):
+    key = QueryKey.make("example.test", "A")
+    query = dns.message.make_query(key.name, key.rdtype)
+    result = ResolutionResult(key, dns.rcode.SERVFAIL, diagnostic="timeout")
+    with caplog.at_level(logging.INFO, logger="namerite.access"):
+        access.log(
+            "53u", "127.0.0.1", access.AccessEvent(query, time.monotonic(), result)
+        )
+    message = caplog.records[-1].message
+    assert "⟫ SERVFAIL ❌ timeout" in message
+    assert "cached" not in message
 
 
 def test_fixed_hosts_access_log_uses_hosts_status(caplog):

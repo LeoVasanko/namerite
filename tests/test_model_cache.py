@@ -124,6 +124,7 @@ def test_negative_cache_and_invalidation():
     assert not answer.usable
     result = cache.cached_result(key, CachePolicy(allow_stale=False, purpose="client"))
     assert result.rcode == dns.rcode.NOERROR
+    assert result.cached
     assert result.authority[0].rdtype == dns.rdatatype.SOA
     nxdomain = cache.store_nxdomain(key.name, key.rdtype, authority, "internal")
     assert nxdomain is not None
@@ -154,6 +155,7 @@ def test_cname_dname_chains_and_loops():
     cache.store_rrset(alias, "internal")
     key = QueryKey.make("alias.test", "A")
     result = cache.cached_chain(key, CachePolicy(allow_stale=False, purpose="client"))
+    assert result.cached
     assert [entry.rdtype for entry in result.answers] == [
         dns.rdatatype.CNAME,
         dns.rdatatype.A,
