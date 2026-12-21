@@ -53,7 +53,7 @@ RestartSec=10s
 WantedBy=multi-user.target
 ```
 
-If another service such as systemd-resolved uses port 53, free it before starting Namerite. Namerite listens on all interfaces. Use your firewall to restrict incoming requests on TCP and UDP ports 53 and 853 to the clients you want to serve.
+If another service such as systemd-resolved uses port 53, free it before starting Namerite. Namerite listens on all interfaces. Rate limits are implemented on non-localhost clients.
 
 Start Namerite and follow the logs. Press Ctrl+C to stop watching.
 
