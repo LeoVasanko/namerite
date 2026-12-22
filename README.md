@@ -1,6 +1,6 @@
 # Namerite
 
-[![CI](https://git.zi.fi/LeoVasanko/namerite/badges/workflows/ci.yml/badge.svg?branch=main)](https://git.zi.fi/LeoVasanko/namerite/actions)
+[![PyPI](https://img.shields.io/pypi/v/namerite.svg)](https://pypi.org/project/namerite/)
 ![Tests](docs/img/tests-badge.svg)
 ![Coverage](docs/img/coverage-badge.svg)
 
