@@ -1,10 +1,10 @@
-# Namerite
+# Namerite DNS
 
 [![PyPI](https://img.shields.io/pypi/v/namerite.svg)](https://pypi.org/project/namerite/)
 ![Tests](docs/img/tests-badge.svg)
 ![Coverage](docs/img/coverage-badge.svg)
 
-You may already use Google Public DNS, Cloudflare or Quad9. With Namerite, you can host a similar service yourself and optionally block ads and trackers across all apps that use system DNS.
+You may already use Google Public DNS, Cloudflare or Quad9. With Namerite, you can host a similar service yourself and optionally block ads and trackers across all apps that use system DNS, or Private DNS on your phone and browser.
 
 By default, Namerite looks up domains directly, so you don’t have to send every query to one provider. It refreshes cached answers in the background right before they expire, and thanks to that can answer over 80% of typical requests in **under 1 ms**.
 
