@@ -288,6 +288,11 @@ async def _endpoint(
             timeout=timeout,
         )
         if response.flags & dns.flags.TC:
+            question = query.question[0]
+            query = make_upstream_query(
+                QueryKey(question.name, question.rdtype, question.rdclass),
+            )
+            query.flags |= dns.flags.RD | dns.flags.AD
             response = await transport.tcp_exchange(
                 query,
                 address,
@@ -450,7 +455,10 @@ async def query_one(
     context: ResolutionContext,
 ) -> ResolutionResult:
     """Resolve one query through one recursive upstream."""
-    query = make_upstream_query(key)
+    query = make_upstream_query(
+        key,
+        randomize_case=upstream.protocol == "udp",
+    )
     query.flags |= dns.flags.RD | dns.flags.AD
     health = CONFIG.setdefault("health", {})
     failures, backoff_until = health.get(upstream, (0, 0.0))

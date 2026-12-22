@@ -58,6 +58,12 @@ def canonical_name(name: str | dns.name.Name) -> dns.name.Name:
     return name.canonicalize()
 
 
+def canonical_record(record: dns.rdata.Rdata) -> dns.rdata.Rdata:
+    """Return a record with all embedded DNS names in lowercase."""
+    wire = record.to_wire(canonicalize=True)
+    return dns.rdata.from_wire(record.rdclass, record.rdtype, wire, 0, len(wire))
+
+
 class QueryKey(msgspec.Struct, frozen=True, cache_hash=True):
     """Canonical DNS query key."""
 
@@ -166,7 +172,7 @@ class RRsetData(msgspec.Struct):
             int(rdclass),
             int(rdtype),
             ttl,
-            tuple(record for record, _ in records),
+            tuple(canonical_record(record) for record, _ in records),
             now,
             now + ttl,
             refresh_at,

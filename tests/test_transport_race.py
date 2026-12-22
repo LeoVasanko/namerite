@@ -38,7 +38,7 @@ class ResolutionTimeoutError(Exception):
     pass
 
 
-def make_query(key, use_edns=True):
+def make_query(key, use_edns=True, randomize_case=False):
     return dns.message.make_query(key, "A", use_edns=use_edns)
 
 
@@ -76,7 +76,7 @@ def up(monkeypatch):
     module(
         "wire",
         make_upstream_query=make_query,
-        valid_response=lambda q, r: q.is_response(r),
+        valid_response=lambda q, r, match_case=False: q.is_response(r),
     )
     module("errors", EXPECTED_ERRORS=(OSError,))
     module(

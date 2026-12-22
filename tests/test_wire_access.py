@@ -29,15 +29,23 @@ def test_query_creation_and_response_matching(monkeypatch):
         "123.test."
     )
     key = QueryKey.make(original, "A")
+    assert key.name.to_text() == "mixed.example.test."
     query = wire.make_upstream_query(key)
+    assert query.question[0].name.to_text() == "mixed.example.test."
     assert query.edns >= 0
     assert not query.flags & (dns.flags.RD | dns.flags.AD | dns.flags.CD)
     plain = wire.make_upstream_query(key, use_edns=False)
+    assert plain.question[0].name == key.name
     assert not plain.ednsflags & dns.flags.DO
-    response = dns.message.make_response(query)
-    assert wire.valid_response(query, response)
+    udp_query = wire.make_upstream_query(key, randomize_case=True)
+    assert udp_query.question[0].name.to_text() == "MIXED.EXAMPLE.TEST."
+    response = dns.message.make_response(udp_query)
+    assert wire.valid_response(udp_query, response, match_case=True)
+    response.question = [dns.rrset.RRset(key.name, key.rdclass, key.rdtype)]
+    assert wire.valid_response(udp_query, response)
+    assert not wire.valid_response(udp_query, response, match_case=True)
     response.id ^= 1
-    assert not wire.valid_response(query, response)
+    assert not wire.valid_response(udp_query, response)
 
 
 def test_random_pool_refresh_and_rejection(monkeypatch):
@@ -95,6 +103,38 @@ def test_collect_rrsets_and_secure_response_rendering():
     assert (
         not wire.build_response(plain_query, insecure, tcp=False).flags & dns.flags.AD
     )
+
+
+def test_canonical_answers_preserve_downstream_question_case():
+    original = dns.name.from_text("MiXeD.Example.TEST.")
+    answer = dns.rrset.from_text(original, 60, "IN", "CNAME", "TaRget.Example.")
+    signature = dns.rrset.from_text(
+        original,
+        60,
+        "IN",
+        "RRSIG",
+        "CNAME 8 3 60 20350101000000 20250101000000 12345 SiGnEr.Example. AA==",
+    )
+    collected = wire.collect_rrsets([answer, signature], source="test", credibility=3)
+    key = QueryKey.make(original, "CNAME")
+    assert set(collected) == {key, QueryKey.make(original, "RRSIG")}
+    entry = collected[key]
+    assert entry.name.to_text() == "mixed.example.test."
+    assert entry.records[0].target.to_text() == "target.example."
+    assert entry.rrsigs[0].signer.to_text() == "signer.example."
+    assert entry.rrsigs[0].signature == signature[0].signature
+
+    query = dns.message.make_query(original, "CNAME", use_edns=True, want_dnssec=True)
+    response = wire.build_response(
+        query,
+        ResolutionResult(key, dns.rcode.NOERROR, answers=(entry,)),
+        tcp=True,
+    )
+    response = dns.message.from_wire(response.wire)
+    assert response.question[0].name.to_text() == original.to_text()
+    assert response.answer[0].name.to_text() == "mixed.example.test."
+    assert response.answer[0][0].target.to_text() == "target.example."
+    assert response.answer[1][0].signer.to_text() == "signer.example."
 
 
 def test_response_sizes_and_local_answers():
@@ -229,6 +269,21 @@ def test_access_sources_chains_and_statuses(caplog):
     assert "⟫ SERVFAIL ❌" in caplog.text
     assert "⟫ SERVFAIL 💣" in caplog.text
     assert "? ? ⟫ 400 ❌" in caplog.text
+
+
+def test_access_logs_lowercase_mixed_case_queries(caplog):
+    original = dns.name.from_text("MiXeD.Example.TEST.")
+    key = QueryKey.make(original, "A")
+    query = dns.message.make_query(original, "A")
+    result = ResolutionResult(key, dns.rcode.NOERROR, cached=True)
+    with caplog.at_level(logging.INFO, logger="namerite.access"):
+        access.log(
+            "53u", "127.0.0.1", access.AccessEvent(query, time.monotonic(), result)
+        )
+        access.discard(query, 1)
+    assert caplog.records[0].message.count("mixed.example.test.") == 1
+    assert "mixed.example.test. unused 1s" in caplog.records[1].message
+    assert "MiXeD" not in caplog.text
 
 
 def test_failed_resolution_is_not_labelled_cached(caplog):

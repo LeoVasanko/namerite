@@ -17,11 +17,36 @@ import dns.rdatatype
 import dns.rdtypes.ANY.HINFO
 import msgspec
 
-from .model import QueryKey, RecordSource, ResolutionResult, RRsetData
+from .model import QueryKey, RecordSource, ResolutionResult, RRsetData, canonical_record
 from .random import randbelow, randomized_name
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+
+class _ClientRRset(dns.rrset.RRset):
+    """RRset rendered without compression to preserve canonical casing."""
+
+    def __init__(self, rrset: dns.rrset.RRset) -> None:
+        super().__init__(
+            rrset.name,
+            rrset.rdclass,
+            rrset.rdtype,
+            rrset.covers,
+            rrset.deleting,
+        )
+        self.ttl = rrset.ttl
+        self.update(rrset)
+
+    def to_wire(
+        self,
+        file: object,
+        compress: object = None,
+        origin: dns.name.Name | None = None,
+        **kw: object,
+    ) -> int:
+        del compress
+        return super().to_wire(file, None, origin, **kw)
 
 
 class SignatureKey(msgspec.Struct, frozen=True, cache_hash=True):
@@ -40,11 +65,13 @@ def make_upstream_query(
     key: QueryKey,
     *,
     use_edns: bool = True,
+    randomize_case: bool = False,
 ) -> dns.message.QueryMessage:
     """Build an upstream DNS query."""
     payload = EDNS_PAYLOAD if use_edns else 0
+    name = randomized_name(key.name) if randomize_case else key.name
     query = dns.message.make_query(
-        randomized_name(key.name),
+        name,
         key.rdtype,
         key.rdclass,
         use_edns=use_edns,
@@ -89,17 +116,28 @@ def collect_rrsets(
             RecordSource(source, credibility, now),
         )
         entry.rrsigs = tuple(
-            signatures.get(SignatureKey(key.name, key.rdclass, key.rdtype), []),
+            canonical_record(record)
+            for record in signatures.get(
+                SignatureKey(key.name, key.rdclass, key.rdtype),
+                [],
+            )
         )
         collected[key] = entry
     return collected
 
 
-def valid_response(query: dns.message.Message, response: dns.message.Message) -> bool:
+def valid_response(
+    query: dns.message.Message,
+    response: dns.message.Message,
+    *,
+    match_case: bool = False,
+) -> bool:
     """Return whether a response matches its query."""
     if not query.is_response(response) or len(response.question) != 1:
         return False
-    return query.question[0].name.labels == response.question[0].name.labels
+    return not match_case or (
+        query.question[0].name.labels == response.question[0].name.labels
+    )
 
 
 def _covered_rrsets(
@@ -118,7 +156,7 @@ def _covered_rrsets(
         for signature in signatures:
             rrset.add(signature, entry.remaining_ttl(now, stale=stale))
         rrset.ttl = entry.remaining_ttl(now, stale=stale)
-        rrsets.append(rrset)
+        rrsets.append(_ClientRRset(rrset))
     return rrsets
 
 
@@ -139,7 +177,7 @@ def _entry_rrsets(
 ) -> list[dns.rrset.RRset]:
     if entry.rdtype == dns.rdatatype.RRSIG:
         return _covered_rrsets(entry, entry.records, now, stale=stale)
-    return [entry.to_rrset(now, stale=stale)]
+    return [_ClientRRset(entry.to_rrset(now, stale=stale))]
 
 
 def build_response(

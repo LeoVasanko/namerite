@@ -222,7 +222,7 @@ async def _udp_exchange(
                 except dns.exception.FormError, ValueError:
                     STATE.stats["malformed_upstream_datagrams"] += 1
                     continue
-                if valid_response(query, response):
+                if valid_response(query, response, match_case=True):
                     _record_response(
                         address,
                         "udp",
@@ -522,11 +522,15 @@ async def _exchange(
     *,
     use_edns: bool,
 ) -> dns.message.Message:
-    query = make_upstream_query(key, use_edns=use_edns)
+    query = make_upstream_query(key, use_edns=use_edns, randomize_case=True)
     response = await _udp_exchange(query, address, context)
     if response.flags & dns.flags.TC:
         STATE.stats["tcp_fallbacks"] += 1
-        return await _tcp_exchange(query, address, context)
+        return await _tcp_exchange(
+            make_upstream_query(key, use_edns=use_edns),
+            address,
+            context,
+        )
     return response
 
 
@@ -544,21 +548,29 @@ async def _attempt(
         elif protocol == "tcp":
             response = await _tcp_exchange(make_upstream_query(key), address, context)
         elif protocol == "udp" and not discovery:
-            query = make_upstream_query(key)
+            query = make_upstream_query(key, randomize_case=True)
             response = await _udp_exchange(query, address, context)
             if response.flags & dns.flags.TC:
                 STATE.stats["tcp_fallbacks"] += 1
                 protocol = "tcp"
-                response = await _tcp_exchange(query, address, context)
+                response = await _tcp_exchange(
+                    make_upstream_query(key),
+                    address,
+                    context,
+                )
             if response.rcode() == dns.rcode.FORMERR:
                 STATE.stats["edns_fallbacks"] += 1
                 protocol = "udp"
-                query = make_upstream_query(key, use_edns=False)
+                query = make_upstream_query(key, use_edns=False, randomize_case=True)
                 response = await _udp_exchange(query, address, context)
                 if response.flags & dns.flags.TC:
                     STATE.stats["tcp_fallbacks"] += 1
                     protocol = "tcp"
-                    response = await _tcp_exchange(query, address, context)
+                    response = await _tcp_exchange(
+                        make_upstream_query(key, use_edns=False),
+                        address,
+                        context,
+                    )
         else:
             msg = f"unsupported endpoint {protocol}"
             raise ValueError(msg)

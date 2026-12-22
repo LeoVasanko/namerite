@@ -15,7 +15,7 @@ import pytest
 import trio
 
 from namerite import __main__ as cli
-from namerite import bootstrap, forward, resolver, server, transport
+from namerite import bootstrap, forward, random, resolver, server, transport
 from namerite.model import (
     NegativeKey,
     QueryKey,
@@ -186,10 +186,17 @@ async def test_all_upstreams_backing_off():
 @pytest.mark.trio
 @pytest.mark.parametrize("kind", ["udp", "dot", "doq", "http", "https"])
 async def test_forward_protocols(kind, monkeypatch):
+    questions = []
+
+    def authoritative(query):
+        questions.append(query.question[0].name.to_text())
+        return LocalAuthoritative.answer(query)
+
     async with runtime() as nursery:
-        authority = await LocalAuthoritative().start(nursery)
+        authority = await LocalAuthoritative(authoritative).start(nursery)
         prepare(authority)
-        key = QueryKey.make("example.test", "A")
+        monkeypatch.setattr(random, "take", lambda count: b"\x01" * count)
+        key = QueryKey.make("MiXeD.Example.TEST.", "A")
         response = dns.message.make_response(
             dns.message.make_query(key.name, key.rdtype)
         )
@@ -203,6 +210,13 @@ async def test_forward_protocols(kind, monkeypatch):
         if kind == "udp":
             spec = f"dns://127.0.0.1:{authority.port}"
         else:
+            original_handle = server.handle_request
+
+            async def handle(query, **kwargs):
+                questions.append(query.question[0].name.to_text())
+                return await original_handle(query, **kwargs)
+
+            monkeypatch.setattr(server, "handle_request", handle)
             service = await start_service(nursery, https=kind == "https")
             if kind in {"dot", "doq"}:
                 spec = f"{kind}://127.0.0.1:{service.encrypted_port}"
@@ -214,6 +228,10 @@ async def test_forward_protocols(kind, monkeypatch):
         forwarded = await forward.query(key, resolution_context())
         assert forwarded.rcode == dns.rcode.NOERROR
         assert forwarded.answers[0].records[0].address == "192.0.2.123"
+        assert forwarded.answers[0].name == key.name
+        assert questions == [
+            "MIXED.EXAMPLE.TEST." if kind == "udp" else "mixed.example.test."
+        ]
         assert forwarded.trace == (
             UpstreamStep(
                 "127.0.0.1",
@@ -627,20 +645,51 @@ async def test_attempt_unexpected_error_is_reported(monkeypatch):
 
 @pytest.mark.trio
 async def test_forward_tcp_truncation(monkeypatch):
-    key = QueryKey.make("example.test", "A")
-    query = dns.message.make_query(key.name, key.rdtype)
+    monkeypatch.setattr(random, "take", lambda count: b"\x01" * count)
+    key = QueryKey.make("MiXeD.Example.TEST.", "A")
+    query = make_upstream_query(key, randomize_case=True)
     truncated = dns.message.make_response(query)
     truncated.flags |= dns.flags.TC
-    response = dns.message.make_response(query)
     udp = AsyncMock(return_value=truncated)
-    tcp = AsyncMock(return_value=response)
+    tcp = AsyncMock(
+        side_effect=lambda tcp_query, *_, **__: dns.message.make_response(tcp_query)
+    )
     monkeypatch.setattr(transport, "udp_exchange", udp)
     monkeypatch.setattr(transport, "tcp_exchange", tcp)
     upstream = forward.Upstream("udp", "127.0.0.1", 53)
     result = await forward._endpoint(query, upstream, "127.0.0.1", resolution_context())
-    assert result is response
-    assert udp.await_count == 1
-    assert tcp.await_count == 1
+    assert result.rcode() == dns.rcode.NOERROR
+    assert udp.await_args.args[0].question[0].name.to_text() == "MIXED.EXAMPLE.TEST."
+    assert tcp.await_args.args[0].question[0].name == key.name
+
+
+@pytest.mark.trio
+async def test_direct_udp_case_randomization_and_tcp_fallback(monkeypatch):
+    monkeypatch.setattr(random, "take", lambda count: b"\x01" * count)
+    key = QueryKey.make("MiXeD.Example.TEST.", "A")
+    questions = []
+
+    async def udp(query, _address, _context):
+        questions.append(query.question[0].name.to_text())
+        response = dns.message.make_response(query)
+        response.flags |= dns.flags.TC
+        return response
+
+    async def tcp(query, _address, _context):
+        questions.append(query.question[0].name.to_text())
+        return dns.message.make_response(query)
+
+    monkeypatch.setattr(transport, "_udp_exchange", udp)
+    monkeypatch.setattr(transport, "_tcp_exchange", tcp)
+    result = await transport._attempt(
+        key,
+        transport.UpstreamEndpoint("192.0.2.1", "udp"),
+        resolution_context(),
+        None,
+    )
+    assert result.response.rcode() == dns.rcode.NOERROR
+    assert result.protocol == "tcp"
+    assert questions == ["MIXED.EXAMPLE.TEST.", "mixed.example.test."]
 
 
 @pytest.mark.trio

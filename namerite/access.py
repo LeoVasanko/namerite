@@ -144,7 +144,7 @@ def discard(query: dns.message.Message, idle: float) -> None:
     logger.info(
         "🗑️  %s %s unused %ds",
         dns.rdatatype.to_text(question.rdtype),
-        question.name.to_text(),
+        question.name.canonicalize().to_text(),
         max(0, int(idle)),
     )
 
@@ -196,7 +196,7 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
         qtype = "?"
     else:
         question = query.question[0]
-        name = question.name.to_text()
+        name = question.name.canonicalize().to_text()
         qtype = dns.rdatatype.to_text(question.rdtype)
     rcode = (
         event.http_status
