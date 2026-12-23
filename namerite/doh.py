@@ -60,7 +60,6 @@ class Reader:
         self.buffer = bytearray(prefix)
         self.peer = peer
         self.source = peer
-        self.started = time.monotonic()
 
     async def _fill(self) -> None:
         chunk = await self.stream.receive_some(MAX_HEAD)
@@ -240,7 +239,6 @@ class Reader:
 
     async def request(self) -> Request | None:
         """Read and validate one HTTP request."""
-        self.started = time.monotonic()
         self.source = self.peer
         if not self.buffer:
             try:
@@ -258,7 +256,7 @@ class Reader:
             version == "HTTP/1.0" or headers.get("connection", "").lower() == "close"
         )
         query = self.parse_query(method, path, headers, body)
-        return Request(query, close, self.source, self.started)
+        return Request(query, close, self.source, time.monotonic())
 
 
 def _response(
@@ -292,6 +290,12 @@ async def _respond(sequence: int, request: Request, send: trio.abc.SendChannel) 
         trace=trace,
         client_ip=request.source,
     )
+    # Time resolution only: full request receipt through response creation.
+    access.log(
+        "DoH",
+        request.source,
+        access.AccessEvent(query, request.started, result, trace),
+    )
     await send.send(
         (
             sequence,
@@ -303,11 +307,6 @@ async def _respond(sequence: int, request: Request, send: trio.abc.SendChannel) 
             ),
             request.close,
         ),
-    )
-    access.log(
-        "DoH",
-        request.source,
-        access.AccessEvent(query, request.started, result, trace),
     )
 
 
@@ -331,7 +330,7 @@ async def _reader(
                 access.log(
                     "DoH",
                     reader.source,
-                    access.AccessEvent(None, reader.started, None, http_status=400),
+                    access.AccessEvent(None, time.monotonic(), None, http_status=400),
                 )
                 sequence += 1
                 continue

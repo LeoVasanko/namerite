@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from unittest.mock import AsyncMock
 
 import dns.message
 import dns.name
@@ -88,6 +89,41 @@ async def test_get_and_chunked_post_with_utf8_headers():
     request = await doh.Reader(chunk_stream, head, ("192.0.2.1", 1234)).request()
     assert request.query == wire
     assert b"100 Continue" in bytes(chunk_stream.sent)
+
+
+@pytest.mark.trio
+async def test_request_timer_starts_after_full_request(monkeypatch):
+    now = [100.0]
+
+    class DelayedStream(MemoryStream):
+        async def receive_some(self, max_bytes=None):
+            now[0] += 5.0
+            return await super().receive_some(max_bytes)
+
+    monkeypatch.setattr(doh.time, "monotonic", lambda: now[0])
+    reader = doh.Reader(DelayedStream([post_request()]), b"", ("192.0.2.1", 1234))
+    request = await reader.request()
+    assert request.started == 105.0
+
+
+@pytest.mark.trio
+async def test_response_logging_precedes_backpressure(monkeypatch):
+    wire = dns_wire()
+    query = dns.message.from_wire(wire)
+    response = dns.message.make_response(query)
+    response.wire = response.to_wire()
+    monkeypatch.setattr(
+        doh.server, "handle_request", AsyncMock(return_value=(response, None))
+    )
+    events = []
+    monkeypatch.setattr(doh.access, "log", lambda *args: events.append(args))
+    send, _receive = trio.open_memory_channel(0)
+    request = doh.Request(wire, False, "127.0.0.1", 0.0)
+    async with trio.open_nursery() as nursery:
+        nursery.start_soon(doh._respond, 0, request, send)
+        await trio.testing.wait_all_tasks_blocked()
+        assert len(events) == 1
+        nursery.cancel_scope.cancel()
 
 
 @pytest.mark.trio
