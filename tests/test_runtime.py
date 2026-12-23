@@ -962,6 +962,11 @@ async def test_udp_socket_enables_packet_info(monkeypatch, host, family, level, 
     assert (level, option, 1) in options
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux socket option")
+def test_linux_ipv4_socket_uses_pktinfo_for_reception():
+    assert server._IP_RECVPKTINFO == server._IP_PKTINFO
+
+
 @pytest.mark.trio
 async def test_udp_writes_are_serialized(monkeypatch):
     active = 0

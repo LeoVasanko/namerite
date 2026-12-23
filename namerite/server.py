@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import socket
 import ssl
+import sys
 import time
 from functools import partial
 from typing import Self
@@ -56,8 +57,12 @@ LISTEN_ADDRESSES = ("0.0.0.0", "::")  # noqa: S104
 CERT_RELOAD_INTERVAL = 60.0
 _IPV6_RECVPKTINFO = getattr(socket, "IPV6_RECVPKTINFO", 49)
 _IPV6_PKTINFO = getattr(socket, "IPV6_PKTINFO", 50)
-_IP_RECVPKTINFO = getattr(socket, "IP_RECVPKTINFO", 25)
 _IP_PKTINFO = getattr(socket, "IP_PKTINFO", 8)
+_IP_RECVPKTINFO = (
+    _IP_PKTINFO
+    if sys.platform.startswith("linux")
+    else getattr(socket, "IP_RECVPKTINFO", 25)
+)
 _SUPPORTS_PKTINFO = hasattr(socket.socket, "recvmsg")
 _UDP_WRITE_LOCK = trio.Lock()
 
