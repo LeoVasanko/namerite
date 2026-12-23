@@ -1,8 +1,8 @@
 # Namerite DNS
 
 [![PyPI](https://img.shields.io/pypi/v/namerite.svg)](https://pypi.org/project/namerite/)
-![Tests](docs/img/tests-badge.svg)
-![Coverage](docs/img/coverage-badge.svg)
+![Tests](https://git.zi.fi/LeoVasanko/namerite/raw/branch/main/docs/img/tests-badge.svg)
+![Coverage](https://git.zi.fi/LeoVasanko/namerite/raw/branch/main/docs/img/coverage-badge.svg)
 
 You may already use Google Public DNS, Cloudflare or Quad9. With Namerite, you can host a similar service yourself and optionally block ads and trackers across all apps that use system DNS, or Private DNS on your phone and browser.
 
