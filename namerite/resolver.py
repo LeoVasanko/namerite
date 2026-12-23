@@ -932,13 +932,17 @@ async def _complete_flight(
     except (*EXPECTED_ERRORS, ExceptionGroup) as exc:
         if isinstance(exc, ExceptionGroup) and not expected_error_group(exc):
             raise
-        stale = cached_chain(
-            key,
-            CachePolicy(
-                allow_stale=True,
-                purpose=purpose,
-                require_validation=context.dnssec,
-            ),
+        stale = (
+            None
+            if force_refresh
+            else cached_chain(
+                key,
+                CachePolicy(
+                    allow_stale=True,
+                    purpose=purpose,
+                    require_validation=context.dnssec,
+                ),
+            )
         )
         if stale is not None:
             stale.stale = True

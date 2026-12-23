@@ -12,6 +12,7 @@ import dns.rdataclass
 import dns.rdatatype
 import dns.rrset
 import pytest
+import trio
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from namerite import dnssec, proofs
@@ -382,6 +383,18 @@ async def test_zone_security_root_child_and_insecure_chains(monkeypatch):
     )
     insecure = await dnssec.zone_security(dns.name.from_text("insecure."), context)
     assert insecure.status == "insecure"
+
+
+@pytest.mark.trio
+async def test_zone_security_lookup_uses_parent_deadline(monkeypatch):
+    async def slow_answer(name, rdtype, **kwargs):
+        await trio.sleep(0.2)
+        return ResolutionResult(QueryKey.make(name, rdtype), 0)
+
+    monkeypatch.setattr(dnssec.resolver, "resolve_query", slow_answer)
+    context = resolution_context(timeout=0.01, dnssec=True)
+    with pytest.raises(trio.TooSlowError):
+        await dnssec.zone_security(dns.name.root, context)
 
 
 def test_negative_parts_without_soa(monkeypatch):

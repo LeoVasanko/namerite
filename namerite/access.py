@@ -209,10 +209,15 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
         status = "🚫"
     elif result is not None and result.unexpected_error:
         status = "💣"
+    elif rcode == dns.rcode.NXDOMAIN or (
+        result is not None
+        and rcode == dns.rcode.NOERROR
+        and not result.answers
+        and any(entry.rdtype == dns.rdatatype.SOA for entry in result.authority)
+    ):
+        status = "⚠️"
     elif rcode == dns.rcode.NOERROR:
         status = "✅"
-    elif rcode == dns.rcode.NXDOMAIN:
-        status = "⚠️"
     else:
         status = "❌"
     resolution = (

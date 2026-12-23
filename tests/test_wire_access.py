@@ -15,7 +15,7 @@ import dns.rrset
 
 from namerite import access, random, wire
 from namerite.model import QueryKey, ResolutionResult, RRsetData, UpstreamStep
-from tests.support import rrset
+from tests.support import rrset, soa
 
 
 def test_query_creation_and_response_matching(monkeypatch):
@@ -269,6 +269,29 @@ def test_access_sources_chains_and_statuses(caplog):
     assert "⟫ SERVFAIL ❌" in caplog.text
     assert "⟫ SERVFAIL 💣" in caplog.text
     assert "? ? ⟫ 400 ❌" in caplog.text
+
+
+def test_nodata_access_log_uses_warning_status(caplog):
+    key = QueryKey.make("example.test", "A")
+    query = dns.message.make_query(key.name, key.rdtype)
+    with caplog.at_level(logging.INFO, logger="namerite.access"):
+        for cached in (False, True):
+            access.log(
+                "53u",
+                "127.0.0.1",
+                access.AccessEvent(
+                    query,
+                    time.monotonic(),
+                    ResolutionResult(
+                        key,
+                        dns.rcode.NOERROR,
+                        authority=(soa(),),
+                        cached=cached,
+                    ),
+                ),
+            )
+    assert all(" ⚠️ " in record.message for record in caplog.records)
+    assert "cached ⚠️" in caplog.records[1].message
 
 
 def test_access_logs_lowercase_mixed_case_queries(caplog):

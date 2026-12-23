@@ -286,12 +286,14 @@ def test_dnssec_error_paths(monkeypatch):
             )
         ),
     )
-    with pytest.raises(dnssec.DnssecBogusError, match="no DS proof message"):
-        trio.run(
-            dnssec.zone_security,
-            dns.name.from_text("child.test"),
-            resolution_context(dnssec=True),
+
+    async def child_without_ds_proof():
+        await dnssec.zone_security(
+            dns.name.from_text("child.test"), resolution_context(dnssec=True)
         )
+
+    with pytest.raises(dnssec.DnssecBogusError, match="no DS proof message"):
+        trio.run(child_without_ds_proof)
 
 
 def test_doh_get_response_validation():

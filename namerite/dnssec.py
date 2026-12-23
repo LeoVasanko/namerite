@@ -12,6 +12,7 @@ import dns.rcode
 import dns.rdata
 import dns.rdatatype
 import msgspec
+import trio
 
 from . import proofs as validation_proofs
 from . import resolver
@@ -279,17 +280,18 @@ async def zone_security(
         raise DnssecBogusError(msg)
 
     if zone == dns.name.root:
-        result = await resolver.resolve_query(
-            zone,
-            dns.rdatatype.DNSKEY,
-            options=ResolutionOptions(
-                purpose="internal",
-                force_refresh=True,
-                dnssec=False,
-                validation_depth=context.validation_depth + 1,
-                allow_forward=context.allow_forward,
-            ),
-        )
+        with trio.fail_after(context.remaining()):
+            result = await resolver.resolve_query(
+                zone,
+                dns.rdatatype.DNSKEY,
+                options=ResolutionOptions(
+                    purpose="internal",
+                    force_refresh=True,
+                    dnssec=False,
+                    validation_depth=context.validation_depth + 1,
+                    allow_forward=context.allow_forward,
+                ),
+            )
         dnskey = _dnskey_from_result(result, zone)
         matched = _match_ds_keys(zone, STATE.trust_anchors[zone], dnskey)
         anchor_security = ZoneSecurity(zone, "secure", matched, now, float("inf"))
@@ -319,17 +321,18 @@ async def zone_security(
                 parent.not_after,
             )
         else:
-            ds_result = await resolver.resolve_query(
-                zone,
-                dns.rdatatype.DS,
-                options=ResolutionOptions(
-                    purpose="internal",
-                    force_refresh=True,
-                    dnssec=False,
-                    validation_depth=context.validation_depth + 1,
-                    allow_forward=context.allow_forward,
-                ),
-            )
+            with trio.fail_after(context.remaining()):
+                ds_result = await resolver.resolve_query(
+                    zone,
+                    dns.rdatatype.DS,
+                    options=ResolutionOptions(
+                        purpose="internal",
+                        force_refresh=True,
+                        dnssec=False,
+                        validation_depth=context.validation_depth + 1,
+                        allow_forward=context.allow_forward,
+                    ),
+                )
             ds_entry = _ds_from_result(ds_result, zone)
             if ds_entry is None:
                 if ds_result.raw is None:
@@ -353,17 +356,18 @@ async def zone_security(
                 )
             else:
                 ds_not_after = _validate_signature(ds_entry, parent)
-                dnskey_result = await resolver.resolve_query(
-                    zone,
-                    dns.rdatatype.DNSKEY,
-                    options=ResolutionOptions(
-                        purpose="internal",
-                        force_refresh=True,
-                        dnssec=False,
-                        validation_depth=context.validation_depth + 1,
-                        allow_forward=context.allow_forward,
-                    ),
-                )
+                with trio.fail_after(context.remaining()):
+                    dnskey_result = await resolver.resolve_query(
+                        zone,
+                        dns.rdatatype.DNSKEY,
+                        options=ResolutionOptions(
+                            purpose="internal",
+                            force_refresh=True,
+                            dnssec=False,
+                            validation_depth=context.validation_depth + 1,
+                            allow_forward=context.allow_forward,
+                        ),
+                    )
                 dnskey = _dnskey_from_result(dnskey_result, zone)
                 matched = _match_ds_keys(zone, ds_entry.records, dnskey)
                 anchor_security = ZoneSecurity(

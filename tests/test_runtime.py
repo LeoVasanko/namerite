@@ -251,6 +251,32 @@ async def test_refresh_success_expected_and_unexpected(caplog):
     assert all("0.0.0.0" not in message for message in refresh_messages)
 
 
+@pytest.mark.trio
+async def test_failed_refresh_backs_off_instead_of_returning_stale_cache(
+    monkeypatch, caplog
+):
+    resolver.DNSSEC = False
+    key = QueryKey.make("stale.test", "A")
+    entry = rrset(key.name, "A", "192.0.2.1")
+    entry.expires_at = time.monotonic() - 1
+    entry.refresh_at = 0
+    STATE.answers[key] = entry
+    tag = RefreshTag("answer", key)
+    query = dns.message.make_query(key.name, key.rdtype)
+    monkeypatch.setattr(
+        resolver, "_resolve", AsyncMock(side_effect=ResolutionError("offline"))
+    )
+    caplog.set_level(logging.INFO, logger="namerite.access")
+
+    async with runtime():
+        await maintenance._run_refresh(tag, maintenance._refresh_answer, query, key)
+
+    assert STATE.refresh_failures[tag] == 1
+    assert STATE.refresh_backoff[tag] > time.monotonic()
+    assert not maintenance._ready(tag, entry, time.monotonic())
+    assert "cached ✅" not in caplog.text
+
+
 def test_refresh_used_without_runtime():
     assert not maintenance.refresh_used(QueryKey.make("example.test", "A"))
 
