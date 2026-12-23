@@ -247,7 +247,7 @@ async def test_refresh_success_expected_and_unexpected(caplog):
     refresh_messages = [
         record.message for record in caplog.records if record.message.startswith("♻️")
     ]
-    assert refresh_messages[0].startswith("♻️  A example.test. ⟫ - TTL 300 ✅ ")
+    assert refresh_messages[0].startswith("♻️  A example.test. no upstream TTL 300 ✅ ")
     assert all("0.0.0.0" not in message for message in refresh_messages)
 
 

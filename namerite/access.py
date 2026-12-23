@@ -134,8 +134,8 @@ def _chain(
         )
         server = step.nsname.to_text() if step.nsname else step.address
         steps.append(f"{protocol} {server}" if protocol else server)
-    chain = " ⟫ ".join(steps) or "-"
-    return f"⟫ {chain}"
+    chain = " ⟫ ".join(steps)
+    return f"⟫ {chain}" if chain else "no upstream"
 
 
 def discard(query: dns.message.Message, idle: float) -> None:
@@ -187,6 +187,27 @@ def log_cache_stats() -> None:
     logger.info(message)
 
 
+def _resolution(event: AccessEvent, rcode: int) -> str:
+    query = event.query
+    result = event.result
+    if query is None:
+        return "malformed" if event.http_status is None else f"HTTP {event.http_status}"
+    resolution = (
+        "hosts"
+        if result is not None and result.hosts
+        else "blocked"
+        if result is not None and result.blocked
+        else "cached"
+        if result is not None and result.cached
+        else _chain(result, event.trace)
+    )
+    if (
+        result is None or rcode not in {dns.rcode.NOERROR, dns.rcode.NXDOMAIN}
+    ) and resolution == "no upstream":
+        return dns.rcode.to_text(rcode)
+    return resolution
+
+
 def log(protocol: str, source: str | None, event: AccessEvent) -> None:
     """Write one access-log entry."""
     query = event.query
@@ -220,24 +241,14 @@ def log(protocol: str, source: str | None, event: AccessEvent) -> None:
         status = "✅"
     else:
         status = "❌"
-    resolution = (
-        "hosts"
-        if result is not None and result.hosts
-        else "blocked"
-        if result is not None and result.blocked
-        else "cached"
-        if result is not None and result.cached
-        else _chain(result, event.trace)
-    )
-    if (
-        result is None or rcode not in {dns.rcode.NOERROR, dns.rcode.NXDOMAIN}
-    ) and resolution == "⟫ -":
-        resolution = f"⟫ {dns.rcode.to_text(rcode)}"
+    resolution = _resolution(event, rcode)
     elapsed = max(0, int((time.monotonic() - event.started) * 1000))
     parts = ["🔍", protocol] if source is not None else [protocol]
     if source is not None:
         parts.append(source)
-    parts.extend((qtype, name, resolution))
+    if query is not None:
+        parts.extend((qtype, name))
+    parts.append(resolution)
     if event.ttl is not None:
         parts.append(f"TTL {event.ttl}")
     parts.append(status)

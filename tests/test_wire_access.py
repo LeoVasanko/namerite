@@ -221,7 +221,7 @@ def test_access_sources_chains_and_statuses(caplog):
         == "⟫ DoH 192.0.2.3 ⟫ DoH3 192.0.2.4"
     )
     assert access._chain(None, (first,)) == "⟫ ns.root.test."
-    assert access._chain(None) == "⟫ -"
+    assert access._chain(None) == "no upstream"
     query = dns.message.make_query(key.name, key.rdtype)
     with caplog.at_level(logging.INFO, logger="namerite.access"):
         access.log(
@@ -257,6 +257,7 @@ def test_access_sources_chains_and_statuses(caplog):
                 ResolutionResult(key, dns.rcode.SERVFAIL, unexpected_error=True),
             ),
         )
+        access.log("53u", "127.0.0.1", access.AccessEvent(None, time.monotonic(), None))
         access.log(
             "DoH",
             "127.0.0.1",
@@ -266,9 +267,11 @@ def test_access_sources_chains_and_statuses(caplog):
     assert "⟫ ns.root.test. ⟫ DoQ 192.0.2.2 ✅" in caplog.text
     assert "cached ✅" in caplog.text
     assert "cached ⚠️" in caplog.text
-    assert "⟫ SERVFAIL ❌" in caplog.text
-    assert "⟫ SERVFAIL 💣" in caplog.text
-    assert "? ? ⟫ 400 ❌" in caplog.text
+    assert "malformed ❌" in caplog.text
+    assert "SERVFAIL 💣" in caplog.text
+    assert "HTTP 400 ❌" in caplog.text
+    assert "? ?" not in caplog.text
+    assert "⟫ -" not in caplog.text
 
 
 def test_nodata_access_log_uses_warning_status(caplog):
@@ -318,7 +321,7 @@ def test_failed_resolution_is_not_labelled_cached(caplog):
             "53u", "127.0.0.1", access.AccessEvent(query, time.monotonic(), result)
         )
     message = caplog.records[-1].message
-    assert "⟫ SERVFAIL ❌ timeout" in message
+    assert "SERVFAIL ❌ timeout" in message
     assert "cached" not in message
 
 
@@ -358,7 +361,7 @@ def test_refresh_access_log_omits_source_and_prints_ttl(caplog):
             access.AccessEvent(query, time.monotonic(), traced, ttl=300),
         )
     message = caplog.records[-2].message
-    assert message.startswith("♻️  A example.test. ⟫ - TTL 300 ✅ ")
+    assert message.startswith("♻️  A example.test. no upstream TTL 300 ✅ ")
     assert "0.0.0.0" not in message
     assert "⟫ 192.0.2.1 TTL 300 ✅" in caplog.records[-1].message
     assert "cached" not in caplog.records[-1].message
